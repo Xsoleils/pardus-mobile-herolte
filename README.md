@@ -5,7 +5,7 @@ Türkiye'nin açık kaynaklı GNU/Linux dağıtımı **Pardus 23 (`yirmiuc`, `ar
 > **Not:** Bu proje bağımsız bir açık kaynak topluluk portudur; TÜBİTAK ULAKBİM'in resmi bir mobil sürümü değildir. Tüm işletim sistemi paketleri, temalar ve uygulamalar doğrudan resmi **`depo.pardus.org.tr`** (`yirmiuc` + `yirmiuc-deb` + `guvenlik`) `arm64` depolarından kurulur.
 
 <p align="center">
-  <img src="docs/screenshots/pardus_mobile_live.png" alt="Pardus Mobile 23 Lockscreen on Samsung Galaxy S7" width="260" />
+  <img src="docs/screenshots/pardus_shell_home.png" alt="Pardus Mobile Shell (Özgün Wayland Telefon Kabuğu)" width="260" />
   <img src="docs/screenshots/pardus_about_live.png" alt="Pardus 23 Hakkında (Mali-T880 + Exynos 8890)" width="260" />
   <img src="docs/screenshots/pardus_software_live.png" alt="Pardus Mağaza (Pardus Software Center)" width="260" />
 </p>
