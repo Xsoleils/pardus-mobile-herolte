@@ -1,0 +1,559 @@
+#!/usr/bin/env bash
+# Reproducible Pardus Mobile 23 (yirmiuc, arm64, Debian 12 bookworm base, systemd 252 cgroup v1)
+# + Phosh 0.28 + Halium-11 rootfs builder
+# Target: Samsung Galaxy S7 Exynos (SM-G930F / herolte, Linux 3.18.140 Halium-11) on /dev/mmcblk0p3
+set -euo pipefail
+
+ROOTFS="${1:-/home/gemini/pardus23-mobile-build/rootfs}"
+PARDUS_MIRROR="${PARDUS_MIRROR:-http://depo.pardus.org.tr/pardus}"
+DEBOOTSTRAP_SCRIPT="${DEBOOTSTRAP_SCRIPT:-/usr/share/debootstrap/scripts/bookworm}"
+UT_VENDOR_IMG="${UT_VENDOR_IMG:-}"
+UT_HALIUM_OVERLAY_DIR="${UT_HALIUM_OVERLAY_DIR:-}"
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "Run as root (e.g., wsl -u root bash $0)" >&2
+    exit 1
+fi
+
+echo "=== [1/6] Bootstrapping Pardus 23 (yirmiuc-deb, arm64, systemd 252) into $ROOTFS ==="
+mkdir -p "$(dirname "$ROOTFS")"
+if [ ! -f "$ROOTFS/etc/debian_version" ]; then
+    debootstrap --arch=arm64 --no-check-gpg --variant=minbase \
+        yirmiuc-deb "$ROOTFS" "$PARDUS_MIRROR" "$DEBOOTSTRAP_SCRIPT"
+fi
+
+echo "=== [2/6] Configuring Pardus 23 APT sources (yirmiuc + yirmiuc-deb + security) ==="
+rm -f "$ROOTFS/etc/apt/sources.list.d/"* 2>/dev/null || true
+cat > "$ROOTFS/etc/apt/sources.list" <<'EOF'
+deb [trusted=yes] http://depo.pardus.org.tr/pardus yirmiuc main contrib non-free non-free-firmware
+deb [trusted=yes] http://depo.pardus.org.tr/pardus yirmiuc-deb main contrib non-free non-free-firmware
+deb [trusted=yes] http://depo.pardus.org.tr/guvenlik yirmiuc-deb main contrib non-free non-free-firmware
+EOF
+
+echo "=== [3/6] Mounting chroot virtual filesystems ==="
+mount --bind /dev "$ROOTFS/dev" || true
+mount --bind /dev/pts "$ROOTFS/dev/pts" || true
+mount -t proc proc "$ROOTFS/proc" || true
+mount -t sysfs sys "$ROOTFS/sys" || true
+cp -f /etc/resolv.conf "$ROOTFS/etc/resolv.conf"
+
+cleanup() {
+    umount -lf "$ROOTFS/dev/pts" 2>/dev/null || true
+    umount -lf "$ROOTFS/dev" 2>/dev/null || true
+    umount -lf "$ROOTFS/proc" 2>/dev/null || true
+    umount -lf "$ROOTFS/sys" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+echo "=== [4/6] Installing Pardus 23 base, Halium-11 (Droidian bookworm), Phosh & herolte fixes ==="
+chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive bash -e <<'CHROOT'
+APT_BOOT="-o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false -o Acquire::AllowInsecureRepositories=true -o APT::Get::AllowUnauthenticated=true"
+rm -rf /var/lib/apt/lists/*
+apt-get $APT_BOOT update
+apt-get $APT_BOOT install -y -f
+apt-get $APT_BOOT install -y --no-install-recommends perl ca-certificates pardus-archive-keyring
+dpkg --configure -a
+
+cat > /etc/apt/sources.list <<'EOF'
+deb http://depo.pardus.org.tr/pardus yirmiuc main contrib non-free non-free-firmware
+deb http://depo.pardus.org.tr/pardus yirmiuc-deb main contrib non-free non-free-firmware
+deb http://depo.pardus.org.tr/guvenlik yirmiuc-deb main contrib non-free non-free-firmware
+EOF
+
+cat > /etc/apt/sources.list.d/droidian-halium.list <<'EOF'
+deb [trusted=yes] https://production.repo.droidian.org/ bookworm main
+EOF
+
+cat > /etc/apt/preferences.d/99-pardus-halium.pref <<'EOF'
+Package: *
+Pin: origin production.repo.droidian.org
+Pin-Priority: 400
+
+Package: adaptation-hybris* libhybris* *hybris* lxc-android* halium-* droidian-* bluebinder* libgbinder* libgrilio* libwlroots* phoc* phosh* pulseaudio-modules-droid* pulseaudio-config-droid* udev-config-hybris* sensorfw* hadess-sensorfw-proxy* timekeeper*
+Pin: origin production.repo.droidian.org
+Pin-Priority: 900
+EOF
+
+apt-get update
+apt-get install -y --no-install-recommends \
+    systemd systemd-sysv dbus udev kmod iproute2 iputils-ping \
+    locales tzdata sudo curl wget gnupg \
+    openssh-server network-manager bluez rfkill lxc \
+    pulseaudio \
+    pardus-software pardus-about pardus-power-manager \
+    fonts-dejavu-core fonts-noto-core
+
+apt-get install -y --no-install-recommends \
+    adaptation-hybris-api30 adaptation-hybris-phosh hybris-usb \
+    phosh phoc squeekboard gnome-calls chatty kgx nautilus
+
+# Ensure Pardus 23 Mobile os-release identity
+cat > /etc/os-release <<'OSREL'
+PRETTY_NAME="Pardus GNU/Linux 23 (yirmiuc) Mobile"
+NAME="Pardus GNU/Linux"
+VERSION_ID="23"
+VERSION="23 (yirmiuc)"
+VERSION_CODENAME=yirmiuc
+ID=pardus
+ID_LIKE=debian
+HOME_URL="https://www.pardus.org.tr/"
+OSREL
+
+# Turkish locale & timezone
+sed -i 's/^# *tr_TR.UTF-8/tr_TR.UTF-8/' /etc/locale.gen
+sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
+locale-gen
+update-locale LANG=tr_TR.UTF-8
+ln -sf /usr/share/zoneinfo/Europe/Istanbul /etc/localtime
+echo "Europe/Istanbul" > /etc/timezone
+echo "pardus-mobile" > /etc/hostname
+
+# Non-colliding Android groups (avoid duplicate UID 1000 'system' colliding with 'pardus')
+ensure_android_group() {
+    local grp="$1"
+    local gid="$2"
+    if ! getent group "$grp" >/dev/null 2>&1; then
+        if ! getent group "$gid" >/dev/null 2>&1; then
+            groupadd -g "$gid" "$grp"
+        else
+            groupadd "$grp"
+        fi
+    fi
+}
+
+ensure_android_group radio 1001
+ensure_android_group graphics 1003
+ensure_android_group android_input 1004
+ensure_android_group camera 1006
+ensure_android_group drmrpc 1026
+ensure_android_group mediacodec 1046
+ensure_android_group cameraserver 1047
+
+# Create user 'pardus' (UID 1000, password: pardus) and enforce ownership/permissions
+if ! id pardus >/dev/null 2>&1; then
+    useradd -m -u 1000 -s /bin/bash -G sudo,video,audio,input,plugdev,netdev,render,android_input,graphics,radio,camera pardus
+    echo "pardus:pardus" | chpasswd
+    echo "root:pardus" | chpasswd
+else
+    usermod -aG sudo,video,audio,input,plugdev,netdev,render,android_input,graphics,radio,camera pardus
+fi
+
+mkdir -p /home/pardus/.ssh
+chmod 0700 /home/pardus/.ssh
+if [ -f /home/pardus/.ssh/authorized_keys ]; then
+    chmod 0600 /home/pardus/.ssh/authorized_keys
+fi
+chown -R 1000:1000 /home/pardus
+
+# Self-contained userdata & systemd-delegated Android mount markers (keeps UT sda18 untouched)
+touch /.writable_image /.pardus_self_userdata /.pardus_systemd_android_mount
+mkdir -p /var/lib/pardus-userdata/android-data \
+         /var/lib/pardus-userdata/system-data \
+         /var/lib/pardus-userdata/user-data \
+         /var/lib/pardus-userdata/cache
+
+# fstab with passno 0 (initramfs runs e2fsck -p before mounting rw)
+cat > /etc/fstab <<'EOF'
+# Pardus Mobile 23 (yirmiuc) on Samsung Galaxy S7 (herolte)
+/dev/mmcblk0p3  /  ext4  defaults,noatime  0  0
+EOF
+
+# SSH config
+mkdir -p /etc/ssh/sshd_config.d
+cat > /etc/ssh/sshd_config.d/99-pardus-mobile.conf <<'EOF'
+PermitRootLogin yes
+PasswordAuthentication yes
+EOF
+
+# Override phosh user to pardus
+mkdir -p /etc/systemd/system/phosh.service.d
+cat > /etc/systemd/system/phosh.service.d/99-pardus-user.conf <<'EOF'
+[Service]
+User=pardus
+EOF
+
+# Override Droidian 10-selinux.conf (avoid 0-byte libselinux_stubs.so LD_PRELOAD trap)
+mkdir -p /etc/systemd/system/android-mount.service.d
+cat > /etc/systemd/system/android-mount.service.d/10-selinux.conf <<'EOF'
+[Service]
+ExecStartPost=
+EOF
+
+# Deterministic hwcomposer HAL service name for herolte vendor.img
+mkdir -p /etc/systemd/system/android-service@hwcomposer.service.d
+cat > /etc/systemd/system/android-service@hwcomposer.service.d/10-herolte-name.conf <<'EOF'
+[Service]
+Environment=ANDROID_SERVICE=vendor.hwcomposer-2-1
+EOF
+
+# Persistent journald logging onto mmcblk0p3
+mkdir -p /etc/systemd/journald.conf.d
+cat > /etc/systemd/journald.conf.d/99-persistent.conf <<'EOF'
+[Journal]
+Storage=persistent
+SyncIntervalSec=5s
+EOF
+
+# Keep NetworkManager from stripping static RNDIS IP (10.15.19.82/24)
+mkdir -p /etc/NetworkManager/conf.d
+cat > /etc/NetworkManager/conf.d/99-unmanaged-usb.conf <<'EOF'
+[keyfile]
+unmanaged-devices=interface-name:rndis0;interface-name:usb0
+EOF
+
+# Exynos 8890 / herolte udev rules (0600 root:root on video* prevents fimc-is2 panic)
+mkdir -p /etc/udev/rules.d
+cat > /etc/udev/rules.d/70-exynos8890.rules <<'EOF'
+# Exynos 8890 (herolte) device permissions without colliding UID 1000 'system'
+KERNEL=="mali0", MODE="0666"
+KERNEL=="ion", MODE="0666"
+KERNEL=="ump", MODE="0666"
+KERNEL=="fimg2d", MODE="0666"
+KERNEL=="binder", MODE="0666"
+KERNEL=="hwbinder", MODE="0666"
+KERNEL=="vndbinder", MODE="0666"
+KERNEL=="ashmem", MODE="0666"
+
+# Prevent unprivileged v4l2/pipewire probing on Exynos fimc-is2 video nodes (kernel panic guard)
+SUBSYSTEM=="video4linux", KERNEL=="video*", OWNER="root", GROUP="root", MODE="0600"
+SUBSYSTEM=="video4linux", KERNEL=="v4l-subdev*", OWNER="root", GROUP="root", MODE="0600"
+
+# Touchscreen & input access for libinput / phoc (pardus belongs to 'input')
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHSCREEN}=="1", GROUP="input", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="*sec_touchscreen*|*sec_ts*", GROUP="input", MODE="0660", TAG+="uaccess"
+EOF
+
+# usb-tethering systemd drop-in & Samsung S7 RNDIS helper (accounts for 12s usb_notify delay)
+mkdir -p /etc/systemd/system/usb-tethering.service.d
+cat > /etc/systemd/system/usb-tethering.service.d/10-herolte-delay.conf <<'EOF'
+[Unit]
+After=systemd-udev-settle.service local-fs.target
+
+[Service]
+Restart=on-failure
+RestartSec=3s
+EOF
+
+cat > /usr/bin/usb-tethering <<'USB_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+ANDROID_USB="/sys/class/android_usb/android0"
+
+write_sysfs() {
+    local path="$1"
+    local val="$2"
+    if [ -w "$path" ]; then
+        printf '%s' "$val" > "$path"
+    fi
+}
+
+# Wait past S7 usb_notify 12-second booting_delay
+while true; do
+    uptime_int="$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)"
+    if [ "$uptime_int" -ge 13 ]; then
+        break
+    fi
+    sleep 0.5
+done
+
+# Wait up to 25s for android_usb gadget sysfs
+waited=0
+while [ ! -d "$ANDROID_USB" ] && [ "$waited" -lt 50 ]; do
+    sleep 0.5
+    waited=$((waited + 1))
+done
+
+if [ ! -d "$ANDROID_USB" ]; then
+    echo "usb-tethering: $ANDROID_USB not found" >&2
+    exit 1
+fi
+
+SERIAL="pardus-herolte"
+if [ -r /proc/device-tree/serial-number ]; then
+    SERIAL="$(tr -d '\0\r\n' < /proc/device-tree/serial-number || echo pardus-herolte)"
+fi
+
+write_sysfs "$ANDROID_USB/enable" "0"
+write_sysfs "$ANDROID_USB/idVendor" "04E8"
+write_sysfs "$ANDROID_USB/idProduct" "6863"
+write_sysfs "$ANDROID_USB/bDeviceClass" "224"
+write_sysfs "$ANDROID_USB/f_rndis/ethaddr" "1"
+write_sysfs "$ANDROID_USB/iManufacturer" "Pardus"
+write_sysfs "$ANDROID_USB/iProduct" "Pardus Mobile (herolte)"
+write_sysfs "$ANDROID_USB/iSerial" "$SERIAL"
+write_sysfs "$ANDROID_USB/functions" "rndis"
+write_sysfs "$ANDROID_USB/enable" "1"
+
+# Poll up to 15s for rndis0 or usb0 network interface
+USB_IFACE=""
+for _ in $(seq 1 30); do
+    if [ -d /sys/class/net/rndis0 ]; then
+        USB_IFACE="rndis0"
+        break
+    elif [ -d /sys/class/net/usb0 ]; then
+        USB_IFACE="usb0"
+        break
+    fi
+    sleep 0.5
+done
+
+if [ -z "$USB_IFACE" ]; then
+    echo "usb-tethering: neither rndis0 nor usb0 appeared" >&2
+    exit 1
+fi
+
+ip link set "$USB_IFACE" up
+ip addr replace 10.15.19.82/24 dev "$USB_IFACE"
+
+mkdir -p /run/hybris-usb
+touch /run/hybris-usb/dhcpd4.leases
+
+DHCPD_CONF=""
+for cand in /etc/hybris-usb/dhcpd4.conf /etc/hybris-usb/dhcpd.conf /etc/dhcp/dhcpd4.conf; do
+    if [ -f "$cand" ]; then
+        DHCPD_CONF="$cand"
+        break
+    fi
+done
+
+if [ -z "$DHCPD_CONF" ]; then
+    DHCPD_CONF="/run/hybris-usb/dhcpd4.conf"
+    cat > "$DHCPD_CONF" <<'DHCP_CFG'
+default-lease-time 600;
+max-lease-time 7200;
+subnet 10.15.19.0 netmask 255.255.255.0 {
+    range 10.15.19.20 10.15.19.50;
+    option routers 10.15.19.82;
+}
+DHCP_CFG
+fi
+
+if command -v systemd-notify >/dev/null 2>&1; then
+    systemd-notify --ready --status="USB RNDIS active on $USB_IFACE (10.15.19.82/24)" || true
+fi
+
+exec dhcpd -f -4 -cf "$DHCPD_CONF" -lf /run/hybris-usb/dhcpd4.leases "$USB_IFACE"
+USB_EOF
+chmod 0755 /usr/bin/usb-tethering
+
+# Halium-11 / Linux 3.18 mount-android.sh (avoids 3.18 overlayfs EINVAL & 0-byte libselinux_stubs.so)
+mkdir -p /usr/sbin /var/lib/lxc/android/rootfs /android
+cat > /usr/sbin/mount-android.sh <<'MOUNT_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+ANDROID_ROOT="/android"
+LXC_ROOTFS="/var/lib/lxc/android/rootfs"
+ANDROID_IMG="/var/lib/lxc/android/android-rootfs.img"
+VENDOR_IMG="/var/lib/lxc/android/vendor.img"
+OVERLAY_DIR="/opt/halium-overlay"
+USERDATA_ANDROID="/var/lib/pardus-userdata/android-data"
+
+mkdir -p "$ANDROID_ROOT" "$LXC_ROOTFS" "$USERDATA_ANDROID"
+
+if ! mountpoint -q "$ANDROID_ROOT"; then
+    if [ ! -f "$ANDROID_IMG" ]; then
+        echo "mount-android.sh: missing $ANDROID_IMG" >&2
+        exit 1
+    fi
+    mount -o ro,loop "$ANDROID_IMG" "$ANDROID_ROOT"
+fi
+
+mkdir -p "$ANDROID_ROOT/vendor" "$ANDROID_ROOT/mnt" "$ANDROID_ROOT/efs" "$ANDROID_ROOT/cpefs" "$ANDROID_ROOT/cache" "$ANDROID_ROOT/data"
+
+if [ -f "$VENDOR_IMG" ] && ! mountpoint -q "$ANDROID_ROOT/vendor"; then
+    mount -o ro,loop "$VENDOR_IMG" "$ANDROID_ROOT/vendor"
+fi
+
+if ! mountpoint -q "$ANDROID_ROOT/mnt"; then
+    mount -t tmpfs -o mode=0755,nosuid,nodev android_mnt "$ANDROID_ROOT/mnt"
+fi
+
+# Mount only primary fstab.samsungexynos8890 partitions (never .sd)
+FSTAB_FILE="$ANDROID_ROOT/vendor/etc/fstab.samsungexynos8890"
+if [ -r "$FSTAB_FILE" ]; then
+    while read -r src mnt fstype opts _rest; do
+        case "$src" in
+            ""|\#*) continue ;;
+        esac
+        case "$mnt" in
+            /efs|/cpefs|/cache)
+                target="$ANDROID_ROOT$mnt"
+                mkdir -p "$target"
+                if [ -b "$src" ] && ! mountpoint -q "$target"; then
+                    mount -t "$fstype" -o ro,nosuid,nodev "$src" "$target" || true
+                fi
+                ;;
+        esac
+    done < "$FSTAB_FILE"
+fi
+
+if ! mountpoint -q "$ANDROID_ROOT/data"; then
+    mount -o bind "$USERDATA_ANDROID" "$ANDROID_ROOT/data"
+fi
+
+# Apply proven herolte halium-overlay mounts before --rbind
+if [ -d "$OVERLAY_DIR" ]; then
+    if [ -d "$OVERLAY_DIR/vendor/etc/wifi" ] && [ -d "$ANDROID_ROOT/vendor/etc/wifi" ]; then
+        mount -o bind "$OVERLAY_DIR/vendor/etc/wifi" "$ANDROID_ROOT/vendor/etc/wifi"
+    fi
+
+    if [ -f "$OVERLAY_DIR/vendor/bin/vndservicemanager" ] && [ -e "$ANDROID_ROOT/vendor/bin/vndservicemanager" ]; then
+        mount -o bind "$OVERLAY_DIR/vendor/bin/vndservicemanager" "$ANDROID_ROOT/vendor/bin/vndservicemanager"
+    fi
+
+    if [ -f "$OVERLAY_DIR/vendor/lib64/sensors.sensorhub.so" ] && [ -e "$ANDROID_ROOT/vendor/lib64/sensors.sensorhub.so" ]; then
+        mount -o bind "$OVERLAY_DIR/vendor/lib64/sensors.sensorhub.so" "$ANDROID_ROOT/vendor/lib64/sensors.sensorhub.so"
+    fi
+
+    for rel in \
+        system/etc/init/hw/init.rc \
+        system/etc/init/init.disabled.rc \
+        system/etc/vintf/manifest.xml
+    do
+        if [ -f "$OVERLAY_DIR/$rel" ] && [ -e "$ANDROID_ROOT/$rel" ]; then
+            mount -o bind "$OVERLAY_DIR/$rel" "$ANDROID_ROOT/$rel"
+        fi
+    done
+
+    # Assemble /run/halium-vendor-init so utaudio.rc can live alongside ro vendor.img init scripts
+    if [ -d "$ANDROID_ROOT/vendor/etc/init" ]; then
+        mkdir -p /run/halium-vendor-init
+        if ! mountpoint -q /run/halium-vendor-init; then
+            mount -t tmpfs -o mode=0755 halium_vendor_init /run/halium-vendor-init
+        fi
+        cp -a "$ANDROID_ROOT/vendor/etc/init/." /run/halium-vendor-init/
+        if [ -f "$OVERLAY_DIR/vendor/etc/init/utaudio.rc" ]; then
+            cp -a "$OVERLAY_DIR/vendor/etc/init/utaudio.rc" /run/halium-vendor-init/utaudio.rc
+        fi
+        mount -o bind /run/halium-vendor-init "$ANDROID_ROOT/vendor/etc/init"
+    fi
+
+    for rel in \
+        vendor/etc/init/hw/init.samsungexynos8890.rc \
+        vendor/etc/init/android.hardware.biometrics.fingerprint@2.1-service.samsung.rc \
+        vendor/etc/init/vendor.samsung.hardware.gnss@1.0-service.rc
+    do
+        if [ -f "$OVERLAY_DIR/$rel" ] && [ -e "$ANDROID_ROOT/$rel" ]; then
+            mount -o bind "$OVERLAY_DIR/$rel" "$ANDROID_ROOT/$rel"
+        fi
+    done
+fi
+
+# Audio HIDL compat wrapper if present
+if [ -e "$ANDROID_ROOT/system/lib64/hw/audio.hidl_compat.default.so" ] && [ -e "$ANDROID_ROOT/vendor/lib64/hw/audio.primary.default.so" ]; then
+    mount -o bind "$ANDROID_ROOT/system/lib64/hw/audio.hidl_compat.default.so" "$ANDROID_ROOT/vendor/lib64/hw/audio.primary.default.so"
+fi
+
+# Mask conflicting Android USB / Wi-Fi / BT / LiveDisplay .rc services
+for rc_rel in \
+    vendor/etc/init/hw/init.samsungexynos8890.usb.rc \
+    vendor/etc/init/android.hardware.wifi@1.0-service.rc \
+    vendor/etc/init/android.hardware.wifi.supplicant-service.rc \
+    vendor/etc/init/hostapd.android.rc \
+    vendor/etc/init/android.hardware.bluetooth@1.0-service.rc \
+    vendor/etc/init/vendor.lineage.livedisplay@2.1-service.universal8890.rc
+do
+    if [ -e "$ANDROID_ROOT/$rc_rel" ]; then
+        mount -o bind /dev/null "$ANDROID_ROOT/$rc_rel"
+    fi
+done
+
+# Hide secondary fuelgauge/wireless charger sysfs nodes if exposed
+for ps in max77854-fuelgauge p9220-charger; do
+    if [ -d "/sys/class/power_supply/$ps" ] && ! mountpoint -q "/sys/class/power_supply/$ps"; then
+        mount -t tmpfs -o ro,mode=0000 tmpfs "/sys/class/power_supply/$ps" || true
+    fi
+done
+
+if ! mountpoint -q "$LXC_ROOTFS"; then
+    mount --rbind "$ANDROID_ROOT" "$LXC_ROOTFS"
+fi
+MOUNT_EOF
+chmod 0755 /usr/sbin/mount-android.sh
+
+if [ -e /usr/lib/lxc-android/mount-android ] && ! grep -q 'mount-android.sh' /usr/lib/lxc-android/mount-android 2>/dev/null; then
+    ln -sf /usr/sbin/mount-android.sh /usr/lib/lxc-android/mount-android
+fi
+
+# LXC Android container config & hooks (native aarch64 personality, no /mnt entry, 3.18 /dev/binder)
+cat > /var/lib/lxc/android/config <<'EOF'
+lxc.uts.name = armhf
+lxc.rootfs.path = /var/lib/lxc/android/rootfs
+lxc.init.cmd = /init
+lxc.autodev = 0
+lxc.apparmor.profile = unconfined
+lxc.namespace.keep = net user
+lxc.hook.pre-start = /var/lib/lxc/android/pre-start.sh
+lxc.hook.mount = /var/lib/lxc/android/mount.sh
+lxc.mount.entry = /android/data data bind bind,create=dir 0 0
+lxc.mount.entry = tmpfs dev tmpfs nosuid,mode=0755 0 0
+lxc.mount.entry = proc proc proc nodev,noexec,nosuid 0 0
+lxc.mount.entry = sysfs sys sysfs defaults 0 0
+EOF
+
+cat > /var/lib/lxc/android/mount.sh <<'LXC_MOUNT_EOF'
+#!/bin/sh
+set -e
+LXC_ROOTFS="${LXC_ROOTFS_MOUNT:-/var/lib/lxc/android/rootfs}"
+mkdir -p "$LXC_ROOTFS/dev" "$LXC_ROOTFS/proc"
+[ -e "$LXC_ROOTFS/dev/null" ] || mknod -m 666 "$LXC_ROOTFS/dev/null" c 1 3
+[ -e "$LXC_ROOTFS/dev/kmsg" ] || mknod -m 622 "$LXC_ROOTFS/dev/kmsg" c 1 11
+[ -e "$LXC_ROOTFS/dev/random" ] || mknod -m 666 "$LXC_ROOTFS/dev/random" c 1 8
+[ -e "$LXC_ROOTFS/dev/urandom" ] || mknod -m 666 "$LXC_ROOTFS/dev/urandom" c 1 9
+chmod 440 "$LXC_ROOTFS/proc/cmdline" 2>/dev/null || true
+ln -sfn /dev/socket "$LXC_ROOTFS/socket"
+LXC_MOUNT_EOF
+chmod 0755 /var/lib/lxc/android/mount.sh
+
+cat > /var/lib/lxc/android/pre-start.sh <<'LXC_PRE_EOF'
+#!/bin/sh
+set -e
+if [ ! -e /android/system/boot/android-ramdisk.img ]; then
+    if [ ! -e /dev/binder ] && grep -qw binder /proc/filesystems 2>/dev/null; then
+        mkdir -p /dev/binderfs
+        mountpoint -q /dev/binderfs || mount -t binder binder /dev/binderfs
+    fi
+fi
+
+mkdir -p /dev/__properties__ /dev/socket /apex
+if ! mountpoint -q /apex; then
+    mount -t tmpfs -o mode=0755 tmpfs /apex || true
+fi
+LXC_PRE_EOF
+chmod 0755 /var/lib/lxc/android/pre-start.sh
+
+systemctl enable ssh NetworkManager phosh usb-tethering android-mount lxc@android || true
+rm -rf /var/cache/apt/archives/*.deb /tmp/*
+CHROOT
+
+echo "=== [5/6] Provisioning optional Halium-11 vendor.img & /opt/halium-overlay ==="
+if [ -n "$UT_VENDOR_IMG" ]; then
+    if [ -f "$UT_VENDOR_IMG" ]; then
+        install -d -m 0755 "$ROOTFS/var/lib/lxc/android"
+        install -m 0644 -o 0 -g 0 "$UT_VENDOR_IMG" "$ROOTFS/var/lib/lxc/android/vendor.img"
+        echo "Installed vendor.img -> $ROOTFS/var/lib/lxc/android/vendor.img"
+    else
+        echo "WARNING: UT_VENDOR_IMG=$UT_VENDOR_IMG does not exist; skipping vendor.img copy." >&2
+    fi
+else
+    echo "INFO: UT_VENDOR_IMG not set. Copy herolte vendor.img to $ROOTFS/var/lib/lxc/android/vendor.img before booting."
+fi
+
+if [ -n "$UT_HALIUM_OVERLAY_DIR" ]; then
+    if [ -d "$UT_HALIUM_OVERLAY_DIR" ]; then
+        mkdir -p "$ROOTFS/opt/halium-overlay"
+        cp -a "$UT_HALIUM_OVERLAY_DIR/." "$ROOTFS/opt/halium-overlay/"
+        echo "Installed halium-overlay -> $ROOTFS/opt/halium-overlay/"
+    else
+        echo "WARNING: UT_HALIUM_OVERLAY_DIR=$UT_HALIUM_OVERLAY_DIR does not exist; skipping halium-overlay copy." >&2
+    fi
+else
+    echo "INFO: UT_HALIUM_OVERLAY_DIR not set. Copy herolte /opt/halium-overlay tree to $ROOTFS/opt/halium-overlay/ before booting."
+fi
+
+echo "=== [6/6] Verifying Pardus 23 Mobile rootfs ==="
+cat "$ROOTFS/etc/os-release"
+chroot "$ROOTFS" dpkg -l systemd libc6 phosh phoc adaptation-hybris-api30 adaptation-hybris-phosh libhybris pardus-software pardus-about hybris-usb | grep -E '^ii'
+echo "=== DONE: $ROOTFS ==="
