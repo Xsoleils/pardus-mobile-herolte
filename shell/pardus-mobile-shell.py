@@ -179,6 +179,7 @@ class PardusMobileShell:
         self.home_win.show_all()
         self.top_win.show_all()
         self.nav_win.show_all()
+        self.flow.grab_focus()
 
         GLib.timeout_add_seconds(2, self.update_status)
         self.update_status()
@@ -267,19 +268,21 @@ class PardusMobileShell:
     def build_home_window(self):
         self.home_win = Gtk.Window()
         self.home_win.set_decorated(False)
-        self._init_layer(self.home_win, GtkLayerShell.Layer.OVERLAY, {
+        self._init_layer(self.home_win, GtkLayerShell.Layer.TOP, {
             GtkLayerShell.Edge.TOP: True,
             GtkLayerShell.Edge.BOTTOM: True,
             GtkLayerShell.Edge.LEFT: True,
             GtkLayerShell.Edge.RIGHT: True,
-        }, exclusive=-1, keyboard=GtkLayerShell.KeyboardMode.ON_DEMAND, ns="pardus-home")
+        }, exclusive=0, keyboard=GtkLayerShell.KeyboardMode.ON_DEMAND, ns="pardus-home")
+        GtkLayerShell.set_margin(self.home_win, GtkLayerShell.Edge.TOP, 28)
+        GtkLayerShell.set_margin(self.home_win, GtkLayerShell.Edge.BOTTOM, 42)
 
         overlay = Gtk.Overlay()
-        overlay.add(self._make_wallpaper(480, 854))
+        overlay.add(self._make_wallpaper(480, 784))
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        root.set_margin_top(42)
-        root.set_margin_bottom(54)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        root.set_margin_top(14)
+        root.set_margin_bottom(10)
         root.set_margin_start(14)
         root.set_margin_end(14)
 
