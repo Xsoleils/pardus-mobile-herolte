@@ -37,7 +37,7 @@ GRID_APPS = [
     ("Tarayıcı", "org.gnome.Epiphany.desktop", "org.gnome.Epiphany"),
     ("Dosyalar", "org.gnome.Nautilus.desktop", "org.gnome.Nautilus"),
     ("Konsol", "org.gnome.Console.desktop", "org.gnome.Console"),
-    ("Ayarlar", "gnome-control-center.desktop", "org.gnome.Settings"),
+    ("Ayarlar", "org.gnome.Settings.desktop", "org.gnome.Settings"),
     ("Saatler", "org.gnome.clocks.desktop", "org.gnome.clocks"),
     ("Hesap", "org.gnome.Calculator.desktop", "org.gnome.Calculator"),
     ("Takvim", "org.gnome.Calendar.desktop", "org.gnome.Calendar"),
@@ -169,6 +169,7 @@ class PardusMobileShell:
             Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
 
+        self.build_bg_window()
         self.build_top_bar()
         self.build_nav_bar()
         self.build_home_window()
@@ -176,6 +177,7 @@ class PardusMobileShell:
         self.build_quick_window()
         self.build_lock_window()
 
+        self.bg_win.show_all()
         self.home_win.show_all()
         self.top_win.show_all()
         self.nav_win.show_all()
@@ -208,11 +210,22 @@ class PardusMobileShell:
         except Exception:
             return Gtk.Box()
 
+    def build_bg_window(self):
+        self.bg_win = Gtk.Window()
+        self.bg_win.set_decorated(False)
+        self._init_layer(self.bg_win, GtkLayerShell.Layer.BACKGROUND, {
+            GtkLayerShell.Edge.TOP: True,
+            GtkLayerShell.Edge.BOTTOM: True,
+            GtkLayerShell.Edge.LEFT: True,
+            GtkLayerShell.Edge.RIGHT: True,
+        }, exclusive=-1, ns="pardus-bg")
+        self.bg_win.add(self._make_wallpaper(480, 854))
+
     def build_top_bar(self):
         self.top_win = Gtk.Window()
         self.top_win.set_decorated(False)
         self.top_win.set_size_request(-1, 28)
-        self._init_layer(self.top_win, GtkLayerShell.Layer.TOP, {
+        self._init_layer(self.top_win, GtkLayerShell.Layer.OVERLAY, {
             GtkLayerShell.Edge.TOP: True,
             GtkLayerShell.Edge.LEFT: True,
             GtkLayerShell.Edge.RIGHT: True,
@@ -242,7 +255,7 @@ class PardusMobileShell:
         self.nav_win = Gtk.Window()
         self.nav_win.set_decorated(False)
         self.nav_win.set_size_request(-1, 42)
-        self._init_layer(self.nav_win, GtkLayerShell.Layer.TOP, {
+        self._init_layer(self.nav_win, GtkLayerShell.Layer.OVERLAY, {
             GtkLayerShell.Edge.BOTTOM: True,
             GtkLayerShell.Edge.LEFT: True,
             GtkLayerShell.Edge.RIGHT: True,
@@ -274,8 +287,6 @@ class PardusMobileShell:
             GtkLayerShell.Edge.LEFT: True,
             GtkLayerShell.Edge.RIGHT: True,
         }, exclusive=0, keyboard=GtkLayerShell.KeyboardMode.ON_DEMAND, ns="pardus-home")
-        GtkLayerShell.set_margin(self.home_win, GtkLayerShell.Edge.TOP, 28)
-        GtkLayerShell.set_margin(self.home_win, GtkLayerShell.Edge.BOTTOM, 42)
 
         overlay = Gtk.Overlay()
         overlay.add(self._make_wallpaper(480, 784))
@@ -367,18 +378,16 @@ class PardusMobileShell:
     def build_recents_window(self):
         self.recents_win = Gtk.Window()
         self.recents_win.set_decorated(False)
-        self._init_layer(self.recents_win, GtkLayerShell.Layer.OVERLAY, {
+        self._init_layer(self.recents_win, GtkLayerShell.Layer.TOP, {
             GtkLayerShell.Edge.TOP: True,
             GtkLayerShell.Edge.BOTTOM: True,
             GtkLayerShell.Edge.LEFT: True,
             GtkLayerShell.Edge.RIGHT: True,
-        }, exclusive=-1, ns="pardus-recents")
+        }, exclusive=0, ns="pardus-recents")
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         outer.get_style_context().add_class("sheet-bg")
         outer.set_border_width(18)
-        outer.set_margin_top(34)
-        outer.set_margin_bottom(48)
 
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         lbl = Gtk.Label(label="Açık Uygulamalar")
@@ -477,15 +486,100 @@ class PardusMobileShell:
         overlay.add_overlay(box)
         self.lock_win.add(overlay)
 
+    def _app_match_pattern(self, desktop_id, cmd):
+        special = {
+            "org.gnome.Weather.desktop": "org.gnome.Weather",
+            "org.gnome.Nautilus.desktop": "nautilus",
+            "org.gnome.Console.desktop": "kgx",
+            "org.gnome.clocks.desktop": "gnome-clocks",
+            "org.gnome.Calculator.desktop": "gnome-calculator",
+            "org.gnome.Calendar.desktop": "gnome-calendar",
+            "org.gnome.Contacts.desktop": "gnome-contacts",
+            "org.gnome.Settings.desktop": "gnome-control-center",
+            "org.gnome.eog.desktop": "eog",
+            "org.gnome.Epiphany.desktop": "epiphany",
+            "org.gnome.Calls.desktop": "gnome-calls",
+            "sm.puri.Chatty.desktop": "chatty",
+            "tr.org.pardus.software.desktop": "pardus-software",
+            "tr.org.pardus.about.desktop": "pardus-about",
+            "tr.org.pardus.update.desktop": "pardus-update",
+            "tr.org.pardus.mycomputer.desktop": "pardus-mycomputer",
+            "tr.org.pardus.night-light.desktop": "pardus-night-light",
+        }
+        if desktop_id in special:
+            return special[desktop_id]
+        if cmd:
+            return os.path.basename(cmd[0])
+        return desktop_id.replace(".desktop", "")
+
+    def _is_app_alive(self, info):
+        proc = info.get("proc")
+        if proc is not None and proc.poll() is None:
+            return True
+        pat = info.get("pattern")
+        if pat:
+            try:
+                res = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", pat],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return res.returncode == 0
+            except Exception:
+                pass
+        return False
+
+    def _kill_app_info(self, info):
+        proc = info.get("proc")
+        if proc is not None and proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except Exception:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+        pat = info.get("pattern")
+        if pat:
+            subprocess.run(["pkill", "-TERM", "-u", str(os.getuid()), "-f", pat],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        def _force_kill():
+            if proc is not None and proc.poll() is None:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except Exception:
+                    pass
+            if pat:
+                subprocess.run(["pkill", "-KILL", "-u", str(os.getuid()), "-f", pat],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return False
+        GLib.timeout_add(350, _force_kill)
+
     def launch_app(self, desktop_id, title, icon_name):
-        dead = [k for k, v in self.running_apps.items() if v["proc"].poll() is not None]
+        dead = [k for k, v in self.running_apps.items() if not self._is_app_alive(v)]
         for k in dead:
             del self.running_apps[k]
+        app_env = os.environ.copy()
+        app_env.pop("LD_PRELOAD", None)
+        cmd = None
+        try:
+            app_info = Gio.DesktopAppInfo.new(desktop_id)
+            if app_info:
+                raw = app_info.get_commandline() or ""
+                parts = [p for p in GLib.shell_parse_argv(raw)[1] if p not in ("%U", "%u", "%F", "%f", "%i", "%c", "%k")]
+                if parts:
+                    cmd = parts
+        except Exception:
+            pass
+        pat = self._app_match_pattern(desktop_id, cmd)
         if desktop_id not in self.running_apps:
-            proc = subprocess.Popen(["gtk-launch", desktop_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.running_apps[desktop_id] = {"name": title, "proc": proc, "icon": icon_name, "ts": time.time()}
+            if cmd:
+                proc = subprocess.Popen(cmd, env=app_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            else:
+                proc = subprocess.Popen(["gtk-launch", desktop_id], env=app_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            self.running_apps[desktop_id] = {"name": title, "proc": proc, "icon": icon_name, "pattern": pat, "ts": time.time()}
         else:
-            subprocess.Popen(["gtk-launch", desktop_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if cmd:
+                subprocess.Popen(cmd, env=app_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            else:
+                subprocess.Popen(["gtk-launch", desktop_id], env=app_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         self.home_win.hide()
         self.recents_win.hide()
         self.quick_win.hide()
@@ -527,7 +621,7 @@ class PardusMobileShell:
     def refresh_recents(self):
         for c in self.recents_list.get_children():
             self.recents_list.remove(c)
-        dead = [k for k, v in self.running_apps.items() if v["proc"].poll() is not None]
+        dead = [k for k, v in self.running_apps.items() if not self._is_app_alive(v)]
         for k in dead:
             del self.running_apps[k]
         if not self.running_apps:
@@ -556,21 +650,43 @@ class PardusMobileShell:
 
     def close_app(self, did):
         info = self.running_apps.pop(did, None)
-        if info and info["proc"].poll() is None:
-            info["proc"].terminate()
+        if info:
+            self._kill_app_info(info)
         self.refresh_recents()
         self.recents_win.show_all()
 
     def close_all_apps(self):
         for did in list(self.running_apps.keys()):
             info = self.running_apps.pop(did)
-            if info["proc"].poll() is None:
-                info["proc"].terminate()
+            self._kill_app_info(info)
         self.refresh_recents()
         self.recents_win.show_all()
 
     def on_osk(self):
-        subprocess.Popen(["squeekboard"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        app_env = os.environ.copy()
+        app_env.pop("LD_PRELOAD", None)
+        res = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "squeekboard"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if res.returncode != 0:
+            subprocess.Popen(["squeekboard"], env=app_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            GLib.timeout_add(400, lambda: subprocess.Popen([
+                "gdbus", "call", "--session", "--dest", "sm.puri.OSK0",
+                "--object-path", "/sm/puri/OSK0", "--method", "sm.puri.OSK0.SetVisible", "true"
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) and False)
+            return
+        try:
+            out = subprocess.check_output([
+                "gdbus", "call", "--session", "--dest", "sm.puri.OSK0",
+                "--object-path", "/sm/puri/OSK0", "--method", "org.freedesktop.DBus.Properties.Get",
+                "sm.puri.OSK0", "Visible"
+            ], timeout=1).decode()
+            vis = "true" if "false" in out.lower() else "false"
+        except Exception:
+            vis = "true"
+        subprocess.Popen([
+            "gdbus", "call", "--session", "--dest", "sm.puri.OSK0",
+            "--object-path", "/sm/puri/OSK0", "--method", "sm.puri.OSK0.SetVisible", vis
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def toggle_quick(self):
         if self.quick_visible:
