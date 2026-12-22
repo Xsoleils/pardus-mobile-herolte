@@ -90,7 +90,8 @@ apt-get install -y --no-install-recommends \
 
 apt-get install -y --no-install-recommends \
     adaptation-hybris-api30 adaptation-hybris-phosh hybris-usb \
-    phosh phoc squeekboard gnome-calls chatty kgx nautilus \
+    phosh phoc squeekboard wlsunset wlr-randr evtest libinput-tools \
+    gnome-calls chatty kgx nautilus \
     python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 libgtk-layer-shell0
 
 # Ensure Pardus 23 Mobile os-release identity
@@ -200,6 +201,156 @@ RestartSec=5s
 EOF
 chmod 0755 /etc/systemd/system/bluebinder.service.d
 chmod 0644 /etc/systemd/system/bluebinder.service.d/10-herolte-boot.conf
+
+# Wait for sensorfwd Hybris sensor manager initialization before starting iio-sensor-proxy
+mkdir -p /etc/systemd/system/iio-sensor-proxy.service.d
+cat > /etc/systemd/system/iio-sensor-proxy.service.d/20-wait-sensorfwd-hybris.conf <<'EOF'
+[Service]
+ExecStartPre=/bin/sh -c 'i=0; while [ "$i" -lt 30 ]; do if gdbus call --system --dest com.nokia.SensorService --object-path /SensorManager --method local.SensorManager.pluginAvailable orientationsensor 2>/dev/null | grep -q true; then exit 0; fi; i=$((i+1)); sleep 0.5; done; exit 0'
+EOF
+chmod 0755 /etc/systemd/system/iio-sensor-proxy.service.d
+chmod 0644 /etc/systemd/system/iio-sensor-proxy.service.d/20-wait-sensorfwd-hybris.conf
+
+# Mobile power key handling (short press handled by compositor/shell, long press powers off)
+mkdir -p /etc/systemd/logind.conf.d
+cat > /etc/systemd/logind.conf.d/10-mobile.conf <<'EOF'
+[Login]
+HandlePowerKey=ignore
+HandlePowerKeyLongPress=poweroff
+EOF
+chmod 0755 /etc/systemd/logind.conf.d
+chmod 0644 /etc/systemd/logind.conf.d/10-mobile.conf
+
+# Turkish Q (tr) and Turkish F (tr+f) Squeekboard OSK layouts + default GSettings sources
+mkdir -p /home/pardus/.local/share/squeekboard/keyboards
+cat > /home/pardus/.local/share/squeekboard/keyboards/tr.yaml <<'YAML'
+---
+outlines:
+    default:   { width: 29.5, height: 52 }
+    altline:   { width: 42,   height: 52 }
+    wide:      { width: 58,   height: 52 }
+    spaceline: { width: 120,  height: 52 }
+    special:   { width: 38,   height: 52 }
+
+views:
+    base:
+        - "q w e r t y u ı o p ğ ü"
+        - "a s d f g h j k l ş i"
+        - "Shift_L   z x c v b n m ö ç  BackSpace"
+        - "show_numbers preferences space comma period Return"
+    upper:
+        - "Q W E R T Y U I O P Ğ Ü"
+        - "A S D F G H J K L Ş İ"
+        - "Shift_L   Z X C V B N M Ö Ç  BackSpace"
+        - "show_numbers preferences space comma period Return"
+    numbers:
+        - "1 2 3 4 5 6 7 8 9 0"
+        - "@ # ₺ % & - _ + ( )"
+        - "show_symbols   , \" ' colon ; ! ?  BackSpace"
+        - "show_letters preferences space comma period Return"
+    symbols:
+        - "~ ` | · √ π τ ÷ × ¶"
+        - "© ® £ € ¥ ^ ° * { }"
+        - "show_numbers_from_symbols   \\ / < > = [ ]  BackSpace"
+        - "show_letters preferences space comma period Return"
+
+buttons:
+    Shift_L:
+        action:
+            locking:
+                lock_view: "upper"
+                unlock_view: "base"
+        outline: "altline"
+        icon: "key-shift"
+    BackSpace:
+        outline: "altline"
+        icon: "edit-clear-symbolic"
+        action: erase
+    preferences:
+        action: show_prefs
+        outline: "special"
+        icon: "keyboard-mode-symbolic"
+    show_numbers:
+        action:
+            set_view: "numbers"
+        outline: "wide"
+        label: "123"
+    show_numbers_from_symbols:
+        action:
+            set_view: "numbers"
+        outline: "altline"
+        label: "123"
+    show_letters:
+        action:
+            set_view: "base"
+        outline: "wide"
+        label: "ABC"
+    show_symbols:
+        action:
+            set_view: "symbols"
+        outline: "altline"
+        label: "*/="
+    comma:
+        outline: "special"
+        text: ","
+    period:
+        outline: "special"
+        text: "."
+    space:
+        outline: "spaceline"
+        text: " "
+    Return:
+        outline: "wide"
+        icon: "key-enter"
+        keysym: "Return"
+    colon:
+        text: ":"
+    "ı": { text: "ı" }
+    "İ": { text: "İ" }
+    "ğ": { text: "ğ" }
+    "Ğ": { text: "Ğ" }
+    "ü": { text: "ü" }
+    "Ü": { text: "Ü" }
+    "ş": { text: "ş" }
+    "Ş": { text: "Ş" }
+    "ö": { text: "ö" }
+    "Ö": { text: "Ö" }
+    "ç": { text: "ç" }
+    "Ç": { text: "Ç" }
+    "₺": { text: "₺" }
+YAML
+
+sed -e 's/q w e r t y u ı o p ğ ü/f g ğ ı o d r n h p q w/' \
+    -e 's/a s d f g h j k l ş i/u i e a ü t k m l y ş/' \
+    -e 's/z x c v b n m ö ç/j ö v c ç z s b x/' \
+    -e 's/Q W E R T Y U I O P Ğ Ü/F G Ğ I O D R N H P Q W/' \
+    -e 's/A S D F G H J K L Ş İ/U İ E A Ü T K M L Y Ş/' \
+    -e 's/Z X C V B N M Ö Ç/J Ö V C Ç Z S B X/' \
+    /home/pardus/.local/share/squeekboard/keyboards/tr.yaml \
+    > /home/pardus/.local/share/squeekboard/keyboards/tr+f.yaml
+
+sed -e 's/default:   { width: 29.5, height: 52 }/default:   { width: 54,  height: 36 }/' \
+    -e 's/altline:   { width: 42,   height: 52 }/altline:   { width: 78,  height: 36 }/' \
+    -e 's/wide:      { width: 58,   height: 52 }/wide:      { width: 100, height: 36 }/' \
+    -e 's/spaceline: { width: 120,  height: 52 }/spaceline: { width: 220, height: 36 }/' \
+    -e 's/special:   { width: 38,   height: 52 }/special:   { width: 64,  height: 36 }/' \
+    /home/pardus/.local/share/squeekboard/keyboards/tr.yaml \
+    > /home/pardus/.local/share/squeekboard/keyboards/tr_wide.yaml
+
+sed -e 's/default:   { width: 29.5, height: 52 }/default:   { width: 54,  height: 36 }/' \
+    -e 's/altline:   { width: 42,   height: 52 }/altline:   { width: 78,  height: 36 }/' \
+    -e 's/wide:      { width: 58,   height: 52 }/wide:      { width: 100, height: 36 }/' \
+    -e 's/spaceline: { width: 120,  height: 52 }/spaceline: { width: 220, height: 36 }/' \
+    -e 's/special:   { width: 38,   height: 52 }/special:   { width: 64,  height: 36 }/' \
+    /home/pardus/.local/share/squeekboard/keyboards/tr+f.yaml \
+    > /home/pardus/.local/share/squeekboard/keyboards/tr+f_wide.yaml
+chown -R 1000:1000 /home/pardus/.local
+
+cat > /usr/share/glib-2.0/schemas/99-pardus-mobile.gschema.override <<'EOF'
+[org.gnome.desktop.input-sources]
+sources=[('xkb', 'tr'), ('xkb', 'tr+f')]
+EOF
+glib-compile-schemas /usr/share/glib-2.0/schemas
 
 # Early framebuffer AyYildiz boot splash (guarded against post-hwcomposer sysmmu panic)
 cat > /etc/systemd/system/pardus-boot-splash.service <<'EOF'
@@ -330,6 +481,11 @@ SUBSYSTEM=="video4linux", KERNEL=="v4l-subdev*", OWNER="root", GROUP="root", MOD
 # Touchscreen & input access for libinput / phoc (pardus belongs to 'input')
 SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHSCREEN}=="1", GROUP="input", MODE="0660", TAG+="uaccess"
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="*sec_touchscreen*|*sec_ts*", GROUP="input", MODE="0660", TAG+="uaccess"
+EOF
+
+cat > /etc/udev/rules.d/99-exynos8890-fimc-lock.rules <<'EOF'
+# Block broken Exynos 8890 fimc-is2 VIDIOC_ENUMINPUT infinite loop from user apps
+SUBSYSTEM=="video4linux", KERNEL=="video[0-9]*|v4l-subdev[0-9]*", TAG-="uaccess", OWNER="root", GROUP="root", MODE="0600"
 EOF
 
 # usb-tethering systemd drop-in & Samsung S7 RNDIS helper (accounts for 12s usb_notify delay)
