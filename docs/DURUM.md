@@ -15,23 +15,26 @@
 | Özellik | Durum | Kanıt / Not |
 |---|---|---|
 | Ekran / GPU (`ARM Mali-T880`, `libhybris` + `phoc`) | Çalışıyor | `pardus-about` çıktısı + tam ekran Wayland shell (`phoc 0.28.0`) |
-| Dokunmatik Ekran (`sec_touchscreen`, `/dev/input/event1`) | Çalışıyor | `human_full_test2.py` ile tüm buton ve 17 uygulama gerçek dokunuşla doğrulandı |
-| Wi-Fi (`wlan0`, `wpasupplicant`) | Çalışıyor | `Yusufpc` ağına bağlı (`192.168.1.18`), üst çubukta doğrulandı |
+| Dokunmatik Ekran (`sec_touchscreen`, `/dev/input/event1`) | Çalışıyor | `evtest`/`libinput`: 10-parmak `ABS_MT_SLOT` (`0..9`), `ABS_MT_POSITION_X/Y` (`0..4095`), tüm buton ve 17 uygulama gerçek dokunuşla doğrulandı |
+| Fiziksel Tuşlar (`gpio_keys`, `sec_touchkey`) | Kısmen | `event8` (`KEY_VOLUMEDOWN`, `KEY_VOLUMEUP`, `KEY_POWER`, `KEY_HOMEPAGE`) ve `event0` (`KEY_BACK`, `254`) + `10-mobile.conf` (`HandlePowerKey=ignore`, `HandlePowerKeyLongPress=poweroff`) doğrulandı; fiziksel basma testi kullanıcı varlığı bekliyor |
+| Parlaklık, Gece Işığı & Ekran Döndürme | Çalışıyor | `brightnessctl` (`/sys/class/backlight/panel` `0–365`); `hwcomposer` gama kontrolünü reddettiği (`gamma control failed`) için Wayland tıklama-geçirgen sıcak filtre (`GtkLayerShell`) + `wlr-randr` `HWCOMPOSER-2` `90°` döndürme ve adaptif yatay arayüz doğrulandı |
+| Türkçe Q & Türkçe F Sanal Klavye (`squeekboard`) | Çalışıyor | `squeekboard 1.21.0` içine `tr.yaml`, `tr+f.yaml`, `tr_wide.yaml`, `tr+f_wide.yaml` eklendi; `gsettings` `[('xkb', 'tr'), ('xkb', 'tr+f')]` geçişi ve `grim` ekran görüntüleri doğrulandı |
+| Wi-Fi (`wlan0`, `wpasupplicant`) | Çalışıyor | `Yusufpc` ağına bağlı (`192.168.1.18`), üst çubukta `Gio.DBusProxy` üzerinden doğrulandı |
 | USB RNDIS (`rndis0`, `10.15.19.82`) | Çalışıyor | Parolasız SSH üzerinden doğrulandı |
 | Pil Yüzdesi Okuma | Çalışıyor | `/sys/class/power_supply/battery/capacity` (`100%` üst çubukta) |
-| Isıl Yönetim (`fimc-is2` `VIDIOC_ENUMINPUT` döngüsü) | Kısmen | `99-exynos8890-fimc-lock.rules` ile SoC `77°C -> 32°C` düşürüldü; **kalıcı sürücü düzeltmesi değil, udev workaround** |
+| Isıl Yönetim & CPU Frekans Ölçekleme | Kısmen | `99-exynos8890-fimc-lock.rules` ile kamera düğümleri `0600` (geçici udev workaround); boşta SoC `40–41°C`, pil `31.6°C`, `cpu0..5` `interactive`; kabuk `nmcli` döngüsü D-Bus'a taşınıp boşta CPU `%3.2 -> %0.0` indirildi |
 | Ses (Hoparlör, Ahize, Mikrofon, Kulaklık, BT Ses) | Test edilmedi | Canlı ses testi henüz yapılmadı |
 | Bluetooth | Test edilmedi | Canlı BT eşleştirme/tarama testi yapılmadı |
 | Modem / SIM / Arama / SMS / Mobil Veri | Test edilmedi | `gnome-calls` açılışında *"Modem veya uygun VoIP hesabı yok"* uyarısı görüldü |
 | Kamera (Ön/Arka, Flaş) | Test edilmedi | `fimc-is2` udev kısıtlaması nedeniyle kamera erişimi devre dışı |
-| Sensörler (İvmeölçer, Jiroskop, Pusula, Işık, Yakınlık) | Test edilmedi | Henüz doğrulanmadı |
+| Sensörler (İvmeölçer, Yönelim, Işık, Yakınlık, Pusula) | Kısmen | `iio-sensor-proxy` açılış yarışı `20-wait-sensorfwd-hybris.conf` ile giderildi; `K6DS3TR` ivmeölçer (`-9, 9, 1002`), `TMD4904` ışık & yakınlık ve yönelim doğrulandı; pusula (`magcoordinatealignfilter` eksik) ve fiziksel eğim testi kullanıcı varlığı bekliyor |
 | Parmak İzi / NFC / GPS / Bildirim LED | Test edilmedi | Henüz doğrulanmadı |
-| Uyku / Derin Uyku (`suspend/resume`) | Test edilmedi | Henüz doğrulanmadı |
+| Uyku / Derin Uyku (`suspend/resume`) & DPMS | Kısmen | `freeze mem`, `rtc0/wakealarm`, `upower`, `power-profiles-daemon` ve `wlr-randr --off/--on` DPMS doğrulandı (`--on` ölçeği `1.0`'a sıfırladığı için `--scale 3` gerekti); `mem` uyku USB RNDIS'i düşürebileceğinden fiziksel güç tuşuyla uyandırma kullanıcı onayı bekliyor |
 
 ## 3. Arayüz & Uygulamalar (`Pardus Mobile Shell`)
 | Bileşen | Durum | Kanıt / Not |
 |---|---|---|
-| Üst Çubuk & Hızlı Ayarlar (Parlaklık, Ekran G., Kilitle) | Çalışıyor | Gerçek dokunuş + `grim` ekran görüntüleri (`pardus_ekran_1797886068.png`, `lock_only.png`) |
+| Üst Çubuk & Hızlı Ayarlar (Parlaklık, Gece Işığı, Döndür, Ekran G., Kilitle) | Çalışıyor | Gerçek dokunuş + `tr.org.pardus.MobileShell` D-Bus + `grim` ekran görüntüleri (`pardus_night_light_live.png`, `pardus_landscape_live.png`) |
 | Kilit Ekranı & `Kilidi Aç` | Çalışıyor | `lock_only.png` -> `unlock_only.png` |
 | Alt Gezinme Çubuğu (`◀`, `●`, `▢`, `⌨`) | Çalışıyor | `s04_osk.png`, `recents_b1.png` |
 | Açık Uygulamalar (`Aç`, `✕`, `Tümünü Kapat`) | Çalışıyor | `recents_after_x.png`, `cleared_b1.png`, test sonunda `0` artık süreç |
@@ -70,9 +73,40 @@
   - `pardus-boot-splash.service` biriminin soğuk açılışta (`hwcomposer` öncesi `0s..12s`) fiziksel ekrandaki ilk görüntüsü (staged, reboot edilmedi).
   - `20-splash-shutdown.conf` (`ExecStop --shutdown-guard`) kancasının gerçek `poweroff`/`reboot` sırasındaki yürütmesi (staged, cihaz kapatılmadı/reboot edilmedi).
 
-## 5. Güvenlik, Build & CI Teknik Borçları
+## 5. Aşama 2 & 3 — Ekran, Giriş, Güç ve Isı (2026-12-22)
+
+### 5.1 Dokunmatik Ekran ve Fiziksel Tuşlar (Güvenli Denetim)
+- `/etc/systemd/logind.conf.d/10-mobile.conf` doğrulandı: `HandlePowerKey=ignore`, `HandlePowerKeyLongPress=poweroff`.
+- `libinput list-devices` ve sınırlı `timeout 0.4s evtest` denetimleri:
+  - `/dev/input/event1` (`sec_touchscreen`): `Capabilities: keyboard touch`, `ABS_MT_SLOT` `0..9`, `ABS_MT_POSITION_X/Y` `0..4095`, `INPUT_PROP_DIRECT`.
+  - `/dev/input/event0` (`sec_touchkey`): `Capabilities: keyboard`, `KEY_BACK (158)`, `254`, `LED_MISC`.
+  - `/dev/input/event8` (`gpio_keys`): `Capabilities: keyboard`, `KEY_VOLUMEDOWN (114)`, `KEY_VOLUMEUP (115)`, `KEY_POWER (116)`, `KEY_HOMEPAGE (172)`.
+  - `/dev/input/event7` (`Headset`): `KEY_VOLUMEDOWN/UP`, `217`, `KEY_MEDIA/MUTE (226)`, `582`.
+- Fiziksel düğme basma (`gpio_keys` / `sec_touchkey`) canlı doğrulaması cihaz başında insan etkileşimi gerektirdiği için `Kısmen` / kullanıcı varlığı bekliyor olarak işaretlendi.
+
+### 5.2 Parlaklık, Gece Işığı, Ekran Döndürme ve Sensörler
+- **Arka Işık (`brightnessctl`):** `/sys/class/backlight/panel` (`max_brightness=365`): başlangıç `332 (%91)` -> `brightnessctl set 35%` (`128`, `actual_brightness=183`) -> `332` geri yüklendi. Hızlı Ayarlar parlaklık kaydırıcısı artık açılışta `/sys/class/backlight/panel` değerini okuyarak senkronize başlıyor.
+- **Gece Işığı (`wlsunset` vs Wayland Overlay):** `phoc` `zwlr_gamma_control_manager_v1` reklam etse de `wlsunset -l 41.0 -L 29.0 -t 3500 -T 3501` testinde `hwcomposer` arka ucu `gamma control of output 39 failed` hatası verdi. Ayrıca stok `pardus-night-light` uygulaması X11 `redshift` çağırıyor. Bunun yerine `shell/pardus-mobile-shell.py` içinde `GtkLayerShell.Layer.OVERLAY` + boş `cairo.Region()` giriş maskeli, 100% tıklama-geçirgen sıcak kehribar katmanı (`rgba(1.0, 0.50, 0.08, 0.24)`) geliştirildi; hem Hızlı Ayarlar (`Gece Işığı: Açık`), hem ızgara simgesi (`tr.org.pardus.night-light.desktop`), hem de oturum D-Bus (`tr.org.pardus.MobileShell.SetNightLight`) ile `docs/screenshots/pardus_night_light_live.png` üzerinden doğrulandı.
+- **Ekran Döndürme & Sensörler:**
+  - `wlr-randr` üzerinde çıkış adı `HWCOMPOSER-2` (`1440x2560 px @ 60 Hz`, `Scale: 3.000000`). `wlr-randr --output HWCOMPOSER-2 --transform 90` donanımsal döndürmeyi başarıyla uyguladı (`2560x1440` piksel / `853x480` mantıksal); `shell/pardus-mobile-shell.py` içindeki sabit `480x854` duvar kağıdı varsayımı kaldırılıp dinamik monitör geometrisi + 6 sütunlu yatay ızgara uyumu eklendi (`docs/screenshots/pardus_landscape_live.png`).
+  - **Sensör Başlatma Yarışı Kök Neden Çözümü:** Açılışta `iio-sensor-proxy` (`hadess-sensorfw-proxy`) `sensorfwd` Hybris başlatmasını (`4s`) beklemeden plugin yüklediği için `monitor-sensor` `No accelerometer/light/proximity` bildiriyordu. `/etc/systemd/system/iio-sensor-proxy.service.d/20-wait-sensorfwd-hybris.conf` ile `com.nokia.SensorService` `pluginAvailable("orientationsensor")` hazır olana dek beklenerek sorun çözüldü.
+  - Canlı sensör çıktısı (`timeout 4s monitor-sensor` + `sensorfwd` D-Bus): `Has accelerometer`, `Has ambient light sensor (0.000000 lux)`, `Has proximity sensor (near: 0)`, `K6DS3TR` ivmeölçer `xyz=((904649959, -9, 9, 1002),)`, `orientationsensor=((774540640, 6),)` (`FaceUp`). Pusula (`magcoordinatealignfilter` eksik) ve fiziksel eğim testi kullanıcı varlığı bekliyor.
+
+### 5.3 Türkçe Q ve Türkçe F Sanal Klavye (`squeekboard`)
+- **Tespit:** `squeekboard 1.21.0-1` içinde gömülü `tr` düzeni bulunmadığı (`Warning: Failed to load layout from Resource: tr: Missing resource, skipping` -> `us` düşüşü) canlı günlükle saptandı.
+- **Çözüm:** XKB `tr` ve `tr(f)` standartlarına birebir uyumlu `/home/pardus/.local/share/squeekboard/keyboards/{tr,tr+f,tr_wide,tr+f_wide}.yaml` düzenleri (tüm Türkçe karakterler `ğ Ğ ü Ü ş Ş ı I i İ ö Ö ç Ç ₺` açık Unicode `text:` eşlemeleriyle) oluşturuldu ve `org.gnome.desktop.input-sources sources` değeri `[('xkb', 'tr'), ('xkb', 'tr+f')]` olarak ayarlandı.
+- **Canlı Kanıt:**
+  - `squeekboard` günlüğü: `Info: Loaded layout Path: "/home/pardus/.local/share/squeekboard/keyboards/tr.yaml"` ve `"/home/pardus/.local/share/squeekboard/keyboards/tr+f.yaml"` (sıfır uyarı/hata).
+  - Ekran görüntüleri: `docs/screenshots/pardus_osk_turkish_q.png` ve `docs/screenshots/pardus_osk_turkish_f.png`.
+
+### 5.4 Uyku/Uyanma, Isıl Yönetim, CPU Frekansı ve Kabuk CPU İyileştirmesi
+- **Güç & Uyku Denetimi:** `/sys/power/state` = `freeze mem`, `/sys/power/wake_lock` = `sensorfwd_pass_data ss310`, `/sys/class/rtc/rtc0/wakealarm` mevcut, `upower` (`battery 100%`, `4.296V`, `30.8°C`) ve `power-profiles-daemon` (`balanced`/`power-saver`, `placeholder`) etkin. `wlr-randr --output HWCOMPOSER-2 --off` / `--on` DPMS testi `phoc` çökmeden geçti (`grim` kurtarma `249K`), ancak `--on` ölçeği `1.0`'a sıfırladığı için `--scale 3` gerektiği saptandı. USB RNDIS (`10.15.19.82`) SSH bağlantısını koruma kuralı gereği `mem` derin uyku tetiklenmedi; fiziksel güç tuşuyla `suspend/resume` testi kullanıcı onayına bırakıldı.
+- **Isıl & CPUfreq Durumu:** Boşta tüm ısıl bölgeler `<50°C` altında kararlı: `max77854-fuelgauge` `31.5°C`, `therm_zone0..4` `40.0–41.0°C` (`therm_zone0` çekirdek/DT tarafından `mode=disabled`), `ac` `36.1°C`, `battery` `31.6°C`. `cpu0..3` `interactive` (`442–1586 MHz`), `cpu4..5` `interactive` (`728–2288 MHz`), `cpu6..7` Exynos hotplug tarafından parklı. `99-exynos8890-fimc-lock.rules` etkin (kalıcı sürücü düzeltmesi değil, udev workaround).
+- **Kabuk CPU İyileştirmesi:** `shell/pardus-mobile-shell.py` içindeki her 2 saniyede `nmcli` alt süreci başlatan döngü kaldırıldı; `Gio.DBusProxy` (`org.freedesktop.NetworkManager` `ActiveConnections`) + 5 saniyelik döngüye geçildi. `top -b -n 2 -d 3 -p <shell_pid>` ölçümünde `pardus-mobile-shell` boşta CPU tüketimi **`%3.2` -> `%0.0`** düzeyine indi; tüm `ruff check` (24 hata -> `0`) ve `py_compile` kontrolleri temizlendi.
+
+## 6. Güvenlik, Build & CI Teknik Borçları
 | Alan | Durum | Tespit Edilen Sorun |
 |---|---|---|
-| Build Betiği (`scripts/build-pardus-mobile-rootfs.sh`) | Kısmen | Aşama 1 (`bluebinder` drop-in, `pardus-splash`, `pardus-boot-splash.service`, `pardus-mobile.service`) senkronize edildi; ses/BT/klavye adımları sonraki aşamalarda eklenecek |
+| Build Betiği (`scripts/build-pardus-mobile-rootfs.sh`) | Kısmen | Aşama 1–3 (`bluebinder` + `iio-sensor-proxy` drop-in'leri, `pardus-splash`, `wlsunset`/`wlr-randr`/`evtest`/`libinput-tools`, `10-mobile.conf`, `99-exynos8890-fimc-lock.rules`, Türkçe Q/F `squeekboard` düzenleri ve GSettings şema geçersiz kılması) senkronize edildi; ses/BT/modem adımları sonraki aşamalarda eklenecek |
 | SSH & Aygıt İzinleri | Bozuk | `PermitRootLogin yes`, `PasswordAuthentication yes`, bazı Android düğümlerinde `0666` |
-| GitHub Actions CI & Otomatik Testler | Çalışıyor | `.github/workflows/ci.yml` (`ShellCheck`, `py_compile`, `ruff`) `scripts/pardus-splash.py` ile güncellendi |
+| GitHub Actions CI & Otomatik Testler | Çalışıyor | `.github/workflows/ci.yml` (`ShellCheck`, `py_compile`, `ruff`) `0` hata ile geçiyor |
