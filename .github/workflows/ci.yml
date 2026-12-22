@@ -20,6 +20,6 @@ jobs:
 
       - name: Python Syntax & Lint
         run: |
-          python3 -m py_compile shell/pardus-mobile-shell.py
+          python3 -m py_compile shell/pardus-mobile-shell.py scripts/pardus-splash.py
           pip install ruff
-          ruff check shell/pardus-mobile-shell.py
+          ruff check shell/pardus-mobile-shell.py scripts/pardus-splash.py
