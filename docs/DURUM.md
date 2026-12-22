@@ -23,9 +23,9 @@
 | USB RNDIS (`rndis0`, `10.15.19.82`) | Çalışıyor | Parolasız SSH üzerinden doğrulandı |
 | Pil Yüzdesi Okuma | Çalışıyor | `/sys/class/power_supply/battery/capacity` (`100%` üst çubukta) |
 | Isıl Yönetim & CPU Frekans Ölçekleme | Kısmen | `99-exynos8890-fimc-lock.rules` ile kamera düğümleri `0600` (geçici udev workaround); boşta SoC `40–41°C`, pil `31.6°C`, `cpu0..5` `interactive`; kabuk `nmcli` döngüsü D-Bus'a taşınıp boşta CPU `%3.2 -> %0.0` indirildi |
-| Ses (Hoparlör, Ahize, Mikrofon, Kulaklık, BT Ses) | Test edilmedi | Canlı ses testi henüz yapılmadı |
-| Bluetooth | Test edilmedi | Canlı BT eşleştirme/tarama testi yapılmadı |
-| Modem / SIM / Arama / SMS / Mobil Veri | Test edilmedi | `gnome-calls` açılışında *"Modem veya uygun VoIP hesabı yok"* uyarısı görüldü |
+| Ses (Hoparlör, Ahize, Mikrofon, Kulaklık, BT Ses) | Kısmen | `pulseaudio 14.2` + `pulseaudio-modules-droid-jb2q` + `pulseaudio-modules-droid-hidl` + `pulseaudio-module-bluetooth` ile `droid_card.primary` (`sink.primary-out`, `source.droid`) etkin; `output-speaker`/`output-earpiece` ve `input-builtin_mic`/`input-back_mic` geçişi ile `880 Hz` akustik hoparlör->mikrofon geri-döngüsü (`peak=16080`, `rms=5816.7`) doğrulandı; 3.5mm kulaklık (`event7`) ve insan kulağıyla ahize dinleme kullanıcı varlığı bekliyor |
+| Bluetooth (`bcm4359`, `hci0`) | Kısmen | Çekirdekte `CONFIG_BACKPORT_BT_HCIVHCI` olmadığı için `bluebinder` yerine `/usr/local/bin/herolte-bt-attach` + `herolte-bluetooth.service` (`/dev/ttySAC1`, `3000000 baud`, `bcm4359C0_semco.hcd`, `N_HCI` H4) ile `hci0` (`90:97:F3:1E:1C:D5`) ve `bluetoothd 5.66` çalıştırıldı; canlı tarama yakındaki cihazları buldu (`Grundig QLED Google TV`, `66-DE-47-31-67-D6`); eşleştirme hedef cihaz bekliyor |
+| Modem / SIM / Arama / SMS / Mobil Veri | Kısmen | Android LXC içinde `cbd` + `rild` (`libsec-ril.so`, `IRadio@1.4/slot1`) + `ofono 1.24` (`ofono-ril-binder-plugin`) bağlantısı doğrulandı (`Revision: G930FXXS8ETCA`, `Powered: true`, `SimManager Present: false` — fiziksel SIM yok); arama/SMS/mobil veri için fiziksel SIM ve `gnome-calls`/`chatty` için `ModemManager`/`ofono` köprüsü gerekiyor |
 | Kamera (Ön/Arka, Flaş) | Test edilmedi | `fimc-is2` udev kısıtlaması nedeniyle kamera erişimi devre dışı |
 | Sensörler (İvmeölçer, Yönelim, Işık, Yakınlık, Pusula) | Kısmen | `iio-sensor-proxy` açılış yarışı `20-wait-sensorfwd-hybris.conf` ile giderildi; `K6DS3TR` ivmeölçer (`-9, 9, 1002`), `TMD4904` ışık & yakınlık ve yönelim doğrulandı; pusula (`magcoordinatealignfilter` eksik) ve fiziksel eğim testi kullanıcı varlığı bekliyor |
 | Parmak İzi / NFC / GPS / Bildirim LED | Test edilmedi | Henüz doğrulanmadı |
@@ -104,9 +104,55 @@
 - **Isıl & CPUfreq Durumu:** Boşta tüm ısıl bölgeler `<50°C` altında kararlı: `max77854-fuelgauge` `31.5°C`, `therm_zone0..4` `40.0–41.0°C` (`therm_zone0` çekirdek/DT tarafından `mode=disabled`), `ac` `36.1°C`, `battery` `31.6°C`. `cpu0..3` `interactive` (`442–1586 MHz`), `cpu4..5` `interactive` (`728–2288 MHz`), `cpu6..7` Exynos hotplug tarafından parklı. `99-exynos8890-fimc-lock.rules` etkin (kalıcı sürücü düzeltmesi değil, udev workaround).
 - **Kabuk CPU İyileştirmesi:** `shell/pardus-mobile-shell.py` içindeki her 2 saniyede `nmcli` alt süreci başlatan döngü kaldırıldı; `Gio.DBusProxy` (`org.freedesktop.NetworkManager` `ActiveConnections`) + 5 saniyelik döngüye geçildi. `top -b -n 2 -d 3 -p <shell_pid>` ölçümünde `pardus-mobile-shell` boşta CPU tüketimi **`%3.2` -> `%0.0`** düzeyine indi; tüm `ruff check` (24 hata -> `0`) ve `py_compile` kontrolleri temizlendi.
 
-## 6. Güvenlik, Build & CI Teknik Borçları
-| Alan | Durum | Tespit Edilen Sorun |
+## 6. Aşama 4 & 5 — Ses, Bluetooth ve Modem/RIL (2026-12-22)
+
+### 6.1 Ses (`PulseAudio 14.2`, `module-droid-card` ve `CS47L91`)
+- **Tespit (İki Katmanlı Kök Neden):**
+  1. `scripts/build-pardus-mobile-rootfs.sh` içindeki APT pinlemesi `pulseaudio-modules-droid*` paketini Droidian'a pinlediği hâlde `pulseaudio` / `libpulse*` paketlerini pinlemediği için Pardus `yirmiuc-deb` deposundan **`pulseaudio 16.1`** kurulmuştu. `pulseaudio-modules-droid-modern` ise modüllerini `/usr/lib/pulse-14.2/modules/` altına (`libpulsecore-14.2.so` bağımlılığıyla) kurduğundan `pulseaudio 16.1` yalnızca `0 sink.fake.sco` ile açılıyordu.
+  2. Droidian **`pulseaudio 14.2-2+droidian0`** + `pulseaudio-modules-droid-hidl` + `pulseaudio-module-bluetooth` + `alsa-utils` (`aplay -l` / `arecord -l`: `card 0: Sound [Lucky CS47L91 Sound]`) kurulduğunda `module-droid-card.so` yüklendi ancak `Open output stream "primary-out"->"Speaker"` çağrısında `SIGSEGV` (`pc=0x0`, `lr=libdroid-util.so+0x6f3c`) oluştu. Çekirdek dökümü incelemesinde `pulseaudio-modules-droid-modern` paketinin `open_output_stream` işlevini `audio_hw_device_t +0x110` ofsetinden okuduğu, buna karşın `herolte` `/android/system/lib64/hw/audio.hidl_compat.default.so` (`version=0x200`) yapısının `open_output_stream` işaretçisini `+0x0d0` ofsetinde tuttuğu saptandı.
+- **Çözüm:** `/etc/apt/preferences.d/99-pardus-halium.pref` içinde `pulseaudio*` ve `libpulse*` Droidian'a (`900`) pinlendi; `pulseaudio 14.2` ile birlikte `pulseaudio-modules-droid-modern` yerine `+0x0d0` uyumlu **`pulseaudio-modules-droid-jb2q`** (`+ pulseaudio-modules-droid-hidl`) kuruldu.
+- **Canlı Doğrulama Kanıtları (`pardus` `uid=1000`):**
+  - `systemctl --user is-active pulseaudio.service`: `active` (`droid_card.primary` yüklendi; profiller: `default`, `voicecall`, `voicecall-record`, `communication`, `ringtone`, `off`).
+  - `pactl list sinks short`: `0 sink.primary-out module-droid-card.c s16le 2ch 48000Hz`
+  - `pactl list sources short`: `1 source.droid module-droid-card.c s16le 2ch 48000Hz`
+  - Port geçişi: `pactl set-sink-port sink.primary-out output-earpiece` -> `output-speaker` ve `pactl set-source-port source.droid input-back_mic` -> `input-builtin_mic` hatasız geçti.
+  - **Akustik Hoparlör -> Mikrofon Geri-Döngü Testi:** `paplay` ile `880 Hz` sinyali `sink.primary-out` üzerinden çalınırken eşzamanlı `timeout 3s parec --device=source.droid` kaydında `Captured bytes=544768 samples=272384 nonzero=256256 peak=16080 rms=5816.7` ölçüldü; çekirdek günlüğünde `lucky-audio sound: playback-eax2-0 2ch, 48000Hz`, `Main Mic BIAS: 8 -> 1`, `playback-pri-1 2ch, 48000Hz` doğrulandı.
+  - **Kullanıcı Varlığı Bekleyen Fiziksel Testler:** 3.5mm kablolu kulaklık (`Headset` `event7`) takma algılaması ve insan kulağıyla ahize/hoparlör ses kalitesi doğrulaması.
+
+### 6.2 Bluetooth (`bcm4359`, `/dev/ttySAC1` ve `herolte-bluetooth.service`)
+- **Tespit:** `/proc/config.gz` incelemesinde çekirdeğin **`# CONFIG_BACKPORT_BT_HCIVHCI is not set`** (dolayısıyla `/dev/vhci` yok, `bluebinder` çalışamaz) buna karşın `CONFIG_BACKPORT_BT_HCIUART=y`, `CONFIG_BACKPORT_BT_HCIUART_H4=y` ve `CONFIG_BACKPORT_BT_HCIUART_BCM=y` ile derlendiği saptandı. Standart `hciattach` ve `btattach` ise `bcm4359` UART (`/dev/ttySAC1`) başlatmasında `CRTSCTS` donanım akış kontrolünü ilk `HCI_Reset` öncesi etkinleştirmediği için zaman aşımına düşüyordu (`115200 flow=True` -> `04 0e 04 01 03 0c 00`, `LocalName: BCM4359C0`, `flow=False` -> yanıtsız).
+- **Çözüm:** `/usr/local/bin/herolte-bt-attach` ve `/etc/systemd/system/herolte-bluetooth.service` (`Type=notify`, `Before=bluetooth.service`, `WantedBy=bluetooth.target multi-user.target`) oluşturuldu. Betik `rfkill0` sıfırlaması sonrası `/dev/ttySAC1` portunu `115200` + `CRTSCTS` ile açıp `bcm4359C0_semco.hcd` (`305` komut / `59462` bayt) ürün yazılımını ve `/android/efs/bluetooth/bt_addr` MAC adresini (`90:97:F3:1E:1C:D5`) yükleyip `3000000 baud` hızında `N_HCI` (`HCI_UART_H4`) hattını bağlıyor.
+- **Canlı Doğrulama Kanıtları:**
+  - `systemctl is-active herolte-bluetooth.service bluetooth.service`: `active` / `active` (`Status: "BCM4359 hci0 attached on /dev/ttySAC1 at 3000000 baud"`, PulseAudio `A2DPSink/sbc` ve `A2DPSource/sbc` uç noktaları kayıtlı).
+  - `hciconfig -a`: `hci0: Type: Primary Bus: UART`, `BD Address: 90:97:F3:1E:1C:D5`, `UP RUNNING`, `LMP Version: 4.2 (0x8) Subversion: 0x6106`, `Manufacturer: Broadcom Corporation (15)`.
+  - `timeout 10s bluetoothctl --timeout 8 scan on`: `[NEW] Device 66:DE:47:31:67:D6` ve `[NEW] Device D8:74:EF:B0:DB:7E Grundig QLED Google TV` keşfedildi (`Pairable: yes` açıldı).
+  - **Kullanıcı Varlığı Bekleyen Test:** Yakındaki eşleştirilebilir bir hedef BT cihazı ile gerçek eşleştirme ve A2DP/HFP ses aktarımı; ayrıca `herolte-bluetooth.service`'in soğuk açılış testi (reboot kapılı).
+
+### 6.3 Modem, SIM ve RIL Durumu (`cbd`, `rild`, `ofono` Binder Transport)
+- **Güvenlik Sınırı:** `/dev/umts_rfs0` düğümüne veya modem NV/EFS alanlarına **hiçbir yazma yapılmadı**.
+- **Tespit:** Android LXC içinde `cbd` (`PID 103`, `-tss310`) ve `rild` (`PID 118`, `/vendor/lib64/libsec-ril.so`) çalışıyor ve `lshal` üzerinde `android.hardware.radio@1.0..1.4::IRadio/slot1` ile `IRadioConfig/default` hizmetlerini sunuyor. `ModemManager 1.20.4` ise Android Binder `IRadio` desteklemediği için `mmcli -L` -> `No modems were found` bildiriyordu. Ayrıca `rild` günlüğünde `/android/mnt` `tmpfs` olduğu için `/mnt/vendor/efs/nv_data.bin` yolunu bulamadığı (`nv::ComputeChecksum` uyarısı) gözlendi.
+- **Çözüm:** Droidian **`ofono 1.24`** + `ofono-ril-binder-plugin` + `ofono-config-ril-binder` (`/etc/ofono/ril_subscription.conf` -> `transport=binder:name=slot1`) + `ofono-scripts` kuruldu ve `ofono*` / `libmce-glib*` / `libwspcodec*` / `libgbinder*` paketleri `99-pardus-halium.pref` içine eklendi.
+- **Canlı Doğrulama Kanıtları:**
+  - `systemctl is-active ofono.service ModemManager.service`: `active` / `active` (`ofono.service` çakışmasız çalışıyor; `systemctl --failed` = `0`).
+  - `gdbus call --system --dest org.ofono --object-path / --method org.ofono.Manager.GetModems`: `/ril_0` modemi göründü (`Revision: 'G930FXXS8ETCA'`, `Serial: '359620083XXXXXX'`, `Powered: true`, `Online: false`, `Interfaces: ['org.ofono.VoiceCallManager', 'org.ofono.SimManager', 'org.ofono.OemRaw', 'org.nemomobile.ofono.CellInfo', 'org.nemomobile.ofono.SimInfo']`).
+  - `org.ofono.SimManager.GetProperties`: `({'Present': <false>},)` — cihazda fiziksel SIM kart takılı değil (`ril.hasisim=0`).
+  - **Eksik / Bekleyenler:** Fiziksel SIM kart ile şebeke/arama/SMS/mobil veri doğrulaması; ayrıca GNOME `gnome-calls` / `chatty` uygulamalarının `ofono` modemini görmesi için ileride `ofono2mm` veya `ofono` uyumlu arama/SMS arayüzü entegrasyonu gerekiyor.
+
+## 7. Güvenlik, Build, CI & Kullanıcı Onayı Bekleyen Maddeler
+| Alan | Durum | Tespit Edilen Sorun / Not |
 |---|---|---|
-| Build Betiği (`scripts/build-pardus-mobile-rootfs.sh`) | Kısmen | Aşama 1–3 (`bluebinder` + `iio-sensor-proxy` drop-in'leri, `pardus-splash`, `wlsunset`/`wlr-randr`/`evtest`/`libinput-tools`, `10-mobile.conf`, `99-exynos8890-fimc-lock.rules`, Türkçe Q/F `squeekboard` düzenleri ve GSettings şema geçersiz kılması) senkronize edildi; ses/BT/modem adımları sonraki aşamalarda eklenecek |
+| Build Betiği (`scripts/build-pardus-mobile-rootfs.sh`) | Çalışıyor | Aşama 1–5 tam senkronize: `99-pardus-halium.pref` (`pulseaudio*`, `libpulse*`, `ofono*`, `libfeedback*`), `pulseaudio-modules-droid-jb2q` + `droid-hidl`, `herolte-bt-attach` + `herolte-bluetooth.service`, `ofono-ril-binder-plugin`, `pardus-splash`, `squeekboard` `tr`/`tr+f`, `wlsunset`/`wlr-randr`/`evtest` |
 | SSH & Aygıt İzinleri | Bozuk | `PermitRootLogin yes`, `PasswordAuthentication yes`, bazı Android düğümlerinde `0666` |
 | GitHub Actions CI & Otomatik Testler | Çalışıyor | `.github/workflows/ci.yml` (`ShellCheck`, `py_compile`, `ruff`) `0` hata ile geçiyor |
+
+### Kullanıcı Onayı ve Fiziksel Varlık Bekleyen Maddeler (Reboot / `/dev/sda5` Yapılmadı)
+- **Canlı cihaz kesintisiz korundu:** `backups\`, `/dev/sda6` (`RECOVERY`), `/dev/sda14`, `/dev/sda18` (Ubuntu Touch) alanlarına dokunulmadı; `/dev/sda5` (`BOOT`) **flaşlanmadı** ve cihaz **reboot edilmedi** (`uptime > 1h 12m`).
+- **Reboot onayı ile doğrulanacak hazır (staged) iyileştirmeler:**
+  1. `pardus-boot-splash.service` (soğuk açılışta `hwcomposer` öncesi `fb0` AyYıldız çizimi) ve `pardus-mobile.service.d/20-splash-shutdown.conf` (`poweroff`/`reboot` kapanış ekranı).
+  2. `bluebinder` döngüsü kaldırılmış soğuk açılış `systemd-analyze` süresi (`graphical.target < 25s` hedefi) ve `herolte-bluetooth.service` + `ofono.service` + `pulseaudio 14.2` açılış sıralaması.
+- **Fiziksel etkileşim / harici donanım gerektiren testler:**
+  1. Fiziksel tuş basımları (`gpio_keys` Güç/Ses/Home ve `sec_touchkey` Geri/Son Uygulamalar).
+  2. `mem` derin uyku + fiziksel Güç tuşu ile uyandırma (USB RNDIS bağlantısını düşürebileceği için otonom tetiklenmedi).
+  3. Fiziksel cihaz eğimi ile ekran döndürme (`orientationsensor`) ve pusula kalibrasyonu.
+  4. 3.5mm kablolu kulaklık (`Headset` `event7`), insan kulağı ile ahize/hoparlör dinleme, Bluetooth eşleştirme/A2DP-HFP ve SIM kartlı arama/SMS/mobil veri.
+- **`/dev/sda5` (`BOOT`) flaşlama ihtiyacı:** Şu an için zorunlu **değil** (Aşama 1–5 ses, BT, ekran, dokunmatik, klavye, termal ve RIL mevcut çekirdek üzerinde çalıştı). İleride yalnızca `bluebinder`/VHCI (`CONFIG_BACKPORT_BT_HCIVHCI=y`) veya kalıcı `fimc-is2` kamera sürücü yaması istenirse onaylı kernel `BOOT` derlemesi gerekecektir.

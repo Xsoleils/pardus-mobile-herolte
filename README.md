@@ -22,13 +22,16 @@ Türkiye'nin açık kaynaklı GNU/Linux dağıtımı **Pardus 23 (`yirmiuc`, `ar
 |---|---|---|
 | Çekirdek (`3.18.140` Halium 11) | Çalışıyor | S-Boot `ATAG_CMDLINE` bypass + `/proc/cmdline` `cgroup v1` bind-mount |
 | microSD (`/dev/mmcblk0p3` rootfs) | Çalışıyor | Non-destructive 32 GB ext4, Ubuntu Touch (`sda14`/`sda18`) dokunulmaz |
-| Ekran & Mali-T880 GPU (`hwcomposer`) | Çalışıyor | `phoc` `HWCOMPOSER-2` (`1440x2560`, `scale = 3`), AMOLED koyu tema |
-| Dokunmatik Ekran (`sec_ts`) | Çalışıyor | `libinput` tam dokunmatik giriş |
-| Wi-Fi (`wlan0` / `bcmdhd`) | Çalışıyor | 5 GHz & 2.4 GHz `270 Mbit/s` (`wpasupplicant` + `NetworkManager`) |
+| Ekran & Mali-T880 GPU (`hwcomposer`) | Çalışıyor | `phoc` `HWCOMPOSER-2` (`1440x2560`, `scale = 3`), AMOLED koyu tema, dinamik `90°` döndürme + Wayland Gece Işığı |
+| Açılış / Kapanış Ekranı | Kısmen | `pardus-splash` (`fb0` + Wayland AyYıldız) canlı doğrulandı; soğuk açılış ve kapanış yürütmesi reboot onayı bekliyor |
+| Dokunmatik Ekran & Türkçe Q/F Klavye | Çalışıyor | `sec_ts` 10-parmak + `squeekboard` `tr` & `tr+f` (F klavye) canlı ekran görüntüsüyle doğrulandı |
+| Wi-Fi (`wlan0` / `bcmdhd`) | Çalışıyor | 5 GHz & 2.4 GHz (`wpasupplicant` + `NetworkManager` D-Bus) |
 | USB RNDIS SSH (`10.15.19.82`) | Çalışıyor | `04E8:6863`, `wceis=1`, `426 Mbps` |
-| Termal & Performans | Optimize Edildi | `99-exynos8890-fimc-lock.rules` ile `fimc-is2` `VIDIOC_ENUMINPUT` döngüsü kapatıldı (`77°C` -> `38°C` pil / `51°C` SoC, `0` failed systemd ünitesi) |
+| Ses (`Lucky_CS47L91_S`) | Kısmen | `PulseAudio 14.2` + `pulseaudio-modules-droid-jb2q` (`droid_card.primary`, `sink.primary-out`, `source.droid`), `880 Hz` akustik hoparlör->mikrofon geri-döngüsü doğrulandı; 3.5mm kulaklık fiziksel test bekliyor |
+| Bluetooth (`bcm4359` / `hci0`) | Kısmen | `herolte-bluetooth.service` (`/dev/ttySAC1`, `3000000 baud`, `N_HCI` H4) + `bluetoothd 5.66` ile `hci0` ve canlı tarama doğrulandı; eşleştirme hedef cihaz bekliyor |
+| Modem / RIL (`rild` + `ofono`) | Kısmen | `rild` (`IRadio@1.4/slot1`) + `ofono 1.24` (`ofono-ril-binder-plugin`) bağlantısı doğrulandı (`G930FXXS8ETCA`, `SimManager Present: false` — fiziksel SIM yok) |
+| Sensörler & Termal/Güç | Kısmen | `iio-sensor-proxy` + `sensorfwd` (ivmeölçer/ışık/yakınlık/yönelim), `99-exynos8890-fimc-lock.rules` (`40–41°C` SoC, boşta kabuk `%0.0` CPU) ve DPMS doğrulandı; derin uyku/tuşlar kullanıcı varlığı bekliyor |
 | Resmi Pardus Uygulamaları & APT | Çalışıyor | `pardus-software`, `pardus-about`, `pardus-update`, `depo.pardus.org.tr` |
-| Ses / Bluetooth / Modem | Geliştirme Aşamasında | `pulseaudio-modules-droid-modern`, `bluebinder`, `ModemManager` |
 
 ## Hızlı Başlangıç
 ```bash
