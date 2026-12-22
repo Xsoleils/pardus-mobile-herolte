@@ -230,8 +230,24 @@ class PardusMobileShell:
         self.flow.grab_focus()
 
         GLib.timeout_add_seconds(5, self.update_status)
+        GLib.timeout_add_seconds(3, lambda: self._reap_zombies() and False)
+        GLib.timeout_add_seconds(10, self._reap_zombies)
         self.update_status()
         self._register_dbus()
+
+    def _reap_zombies(self):
+        for info in list(self.running_apps.values()):
+            proc = info.get("proc")
+            if proc is not None and proc.poll() is None:
+                continue
+        while True:
+            try:
+                pid, _ = os.waitpid(-1, os.WNOHANG)
+                if pid <= 0:
+                    break
+            except ChildProcessError:
+                break
+        return True
 
     def _register_dbus(self):
         xml = """
