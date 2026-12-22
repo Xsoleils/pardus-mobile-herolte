@@ -1,0 +1,249 @@
+use chrono::{Datelike, Local, Timelike};
+use std::fs;
+use std::process::{Command, Stdio};
+
+const TR_DAYS: [&str; 7] = [
+    "Pazartesi",
+    "Salı",
+    "Çarşamba",
+    "Perşembe",
+    "Cuma",
+    "Cumartesi",
+    "Pazar",
+];
+
+const TR_MONTHS: [&str; 12] = [
+    "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim",
+    "Kasım", "Aralık",
+];
+
+#[derive(Debug, Clone)]
+pub struct SystemStatus {
+    pub hour: String,
+    pub minute: String,
+    pub date_tr: String,
+    pub battery_pct: u8,
+    pub battery_charging: bool,
+    pub wifi_ssid: String,
+    pub bt_powered: bool,
+    pub soc_temp_c: f32,
+}
+
+pub fn format_turkish_date(weekday_mon0: usize, day: u32, month1: usize) -> String {
+    let d = TR_DAYS.get(weekday_mon0).copied().unwrap_or("Gün");
+    let m = TR_MONTHS
+        .get(month1.saturating_sub(1))
+        .copied()
+        .unwrap_or("");
+    format!("{d}, {day} {m}")
+}
+
+pub fn read_battery() -> (u8, bool) {
+    let cap = fs::read_to_string("/sys/class/power_supply/battery/capacity")
+        .ok()
+        .and_then(|s| s.trim().parse::<u8>().ok())
+        .unwrap_or(100);
+    let charging = fs::read_to_string("/sys/class/power_supply/battery/status")
+        .map(|s| s.trim().eq_ignore_ascii_case("Charging"))
+        .unwrap_or(false);
+    (cap, charging)
+}
+
+pub fn read_soc_temp_c() -> f32 {
+    fs::read_to_string("/sys/class/thermal/thermal_zone0/temp")
+        .ok()
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .map(|v| if v > 200.0 { v / 1000.0 } else { v })
+        .unwrap_or(0.0)
+}
+
+pub fn read_wifi_ssid() -> String {
+    let Ok(out) = Command::new("nmcli")
+        .args(["-t", "-f", "ACTIVE,SSID", "dev", "wifi"])
+        .output()
+    else {
+        return String::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if let Some(ssid) = line
+            .strip_prefix("yes:")
+            .or_else(|| line.strip_prefix("evet:"))
+        {
+            return ssid.to_string();
+        }
+    }
+    String::new()
+}
+
+pub fn read_bt_powered() -> bool {
+    Command::new("bluetoothctl")
+        .arg("show")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("Powered: yes"))
+        .unwrap_or(false)
+}
+
+pub fn collect_status() -> SystemStatus {
+    let now = Local::now();
+    let (battery_pct, battery_charging) = read_battery();
+    SystemStatus {
+        hour: format!("{:02}", now.hour()),
+        minute: format!("{:02}", now.minute()),
+        date_tr: format_turkish_date(
+            now.weekday().num_days_from_monday() as usize,
+            now.day(),
+            now.month() as usize,
+        ),
+        battery_pct,
+        battery_charging,
+        wifi_ssid: read_wifi_ssid(),
+        bt_powered: read_bt_powered(),
+        soc_temp_c: read_soc_temp_c(),
+    }
+}
+
+pub fn set_brightness_percent(pct: u8) {
+    let clamped = pct.clamp(5, 100);
+    let _ = Command::new("brightnessctl")
+        .args(["set", &format!("{clamped}%")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+pub fn get_brightness_percent() -> u8 {
+    let cur = Command::new("brightnessctl")
+        .arg("get")
+        .output()
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<f32>()
+                .ok()
+        });
+    let max = Command::new("brightnessctl")
+        .arg("max")
+        .output()
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<f32>()
+                .ok()
+        });
+    match (cur, max) {
+        (Some(c), Some(m)) if m > 0.0 => ((c / m) * 100.0).round().clamp(5.0, 100.0) as u8,
+        _ => 65,
+    }
+}
+
+pub fn toggle_osk() {
+    let running = Command::new("pgrep")
+        .args(["-x", "squeekboard"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+
+    if !running {
+        let mut cmd = Command::new("squeekboard");
+        cmd.env_remove("LD_PRELOAD")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let _ = cmd.spawn();
+    }
+
+    let visible_now = Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "sm.puri.OSK0",
+            "--object-path",
+            "/sm/puri/OSK0",
+            "--method",
+            "org.freedesktop.DBus.Properties.Get",
+            "sm.puri.OSK0",
+            "Visible",
+        ])
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .to_lowercase()
+                .contains("true")
+        })
+        .unwrap_or(false);
+
+    let next = if visible_now { "false" } else { "true" };
+    let _ = Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "sm.puri.OSK0",
+            "--object-path",
+            "/sm/puri/OSK0",
+            "--method",
+            "sm.puri.OSK0.SetVisible",
+            next,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+pub fn toggle_wifi(enable: bool) {
+    let state = if enable { "on" } else { "off" };
+    let _ = Command::new("nmcli")
+        .args(["radio", "wifi", state])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+pub fn toggle_bluetooth(enable: bool) {
+    let state = if enable { "on" } else { "off" };
+    let _ = Command::new("bluetoothctl")
+        .args(["power", state])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+pub fn take_screenshot() {
+    let ts = Local::now().timestamp();
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/pardus".into());
+    let path = format!("{home}/pardus_pure_{ts}.png");
+    let _ = Command::new("grim")
+        .arg(path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+pub fn spawn_clean(bin: &str, args: &[&str]) {
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .env_remove("LD_PRELOAD")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(mut child) = cmd.spawn() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turkish_date_formats_properly() {
+        assert_eq!(format_turkish_date(1, 22, 12), "Salı, 22 Aralık");
+        assert_eq!(format_turkish_date(0, 1, 1), "Pazartesi, 1 Ocak");
+    }
+}

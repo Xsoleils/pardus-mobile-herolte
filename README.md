@@ -1,40 +1,81 @@
-# Pardus Mobile 23 (`yirmiuc`) — Samsung Galaxy S7 (`SM-G930F` / `herolte`)
+<div align="center">
 
-Türkiye'nin açık kaynaklı GNU/Linux dağıtımı **Pardus 23 (`yirmiuc`, `arm64`)** tabanlı, **Phosh** mobil arayüzlü, **AMOLED koyu Pardus temalı** ve **Halium 11 (`Linux 3.18.140`)** donanım adaptasyonlu **canlı çalışan topluluk mobil portu** (Samsung Galaxy S7 Exynos `SM-G930F` / `herolte`).
+# Pardus Mobile (`herolte`) — **Pardus Pure**
 
-> **Not:** Bu proje bağımsız bir açık kaynak topluluk portudur; TÜBİTAK ULAKBİM'in resmi bir mobil sürümü değildir. Tüm işletim sistemi paketleri, temalar ve uygulamalar doğrudan resmi **`depo.pardus.org.tr`** (`yirmiuc` + `yirmiuc-deb` + `guvenlik`) `arm64` depolarından kurulur.
+**Native Rust Wayland Smartphone OS running on Samsung Galaxy S7 (`SM-G930F` / Exynos 8890)**
 
-<p align="center">
-  <img src="docs/screenshots/pardus_shell_home.png" alt="Pardus Mobile Shell (Özgün Wayland Telefon Kabuğu)" width="260" />
-  <img src="docs/screenshots/pardus_about_live.png" alt="Pardus 23 Hakkında (Mali-T880 + Exynos 8890)" width="260" />
-  <img src="docs/screenshots/pardus_software_live.png" alt="Pardus Mağaza (Pardus Software Center)" width="260" />
-</p>
+[![CI](https://github.com/Xsoleils/pardus-mobile-herolte/actions/workflows/ci.yml/badge.svg)](https://github.com/Xsoleils/pardus-mobile-herolte/actions/workflows/ci.yml)
+![Language](https://img.shields.io/badge/Rust-1.100%2B-F5A623?logo=rust&logoColor=white)
+![Base](https://img.shields.io/badge/Pardus-23%20(yirmiuc)%20ARM64-0B0D12)
+![Display](https://img.shields.io/badge/Wayland-phoc%20%2B%20libhybris-151922)
+![License](https://img.shields.io/badge/License-GPL--3.0-blue)
 
-## Mimari
-- **Temel İşletim Sistemi:** Resmi **Pardus 23 (`yirmiuc` + `yirmiuc-deb`) `arm64`** (`systemd 252.39` `cgroup v1`, `libc6 2.36`, yerel `tr_TR.UTF-8` Türkçe dil desteği)
-- **Mobil Arayüz (Wayland):** **Phosh** (`phosh`, `hwcomposer` destekli `phoc` / `libwlroots7d`, `squeekboard` Türkçe Q klavye)
-- **Pardus Görsel Kimliği & Uygulamaları:** `pardus-xfce-dark`, `pardus-gnome-yuzyil-dark`, `pardus-wallpaper-23-0`, `pardus-yuzyil`, `ayyildiz-theme`, `pardus-software`, `pardus-about`, `pardus-update`, `pardus-package-installer`, `pardus-mycomputer`, `pardus-night-light`, `pardus-power-manager`
-- **Donanım Katmanı (Halium 11):** Samsung Galaxy S7 `herolte` `Linux 3.18.140` çekirdeği + Android 11 vendor LXC konteyneri + Droidian `bookworm` (`arm64`) Halium-11 adaptasyonu (`libhybris`, `hwcomposer` Wayland EGL)
-- **Dual-Boot Dostu Depolama:** Dahili UFS (`sda14` / `sda18` Ubuntu Touch `24.04`) bölümüne **hiç dokunmadan** microSD karttaki `/dev/mmcblk0p3` (`PardusMobile`, `32 GB ext4`) bölümünden çalışır.
+*Gerçek donanımda çalışan, sıfırdan **Rust** ile geliştirilmiş mobil kabuk ve dokunmatik-öncelikli yerel uygulamalar.*
 
-## Canlı Donanım Durumu (`SM-G930F` / `herolte`)
-| Bileşen | Durum | Canlı Kanıt / Not |
-|---|---|---|
-| Çekirdek (`3.18.140` Halium 11) | Çalışıyor | S-Boot `ATAG_CMDLINE` bypass + `/proc/cmdline` `cgroup v1` bind-mount |
-| microSD (`/dev/mmcblk0p3` rootfs) | Çalışıyor | Non-destructive 32 GB ext4, Ubuntu Touch (`sda14`/`sda18`) dokunulmaz |
-| Ekran & Mali-T880 GPU (`hwcomposer`) | Çalışıyor | `phoc` `HWCOMPOSER-2` (`1440x2560`, `scale = 3`), AMOLED koyu tema, dinamik `90°` döndürme + Wayland Gece Işığı |
-| Açılış / Kapanış Ekranı | Kısmen | `pardus-splash` (`fb0` + Wayland AyYıldız) canlı doğrulandı; soğuk açılış ve kapanış yürütmesi reboot onayı bekliyor |
-| Dokunmatik Ekran & Türkçe Q/F Klavye | Çalışıyor | `sec_ts` 10-parmak + `squeekboard` `tr` & `tr+f` (F klavye) canlı ekran görüntüsüyle doğrulandı |
-| Wi-Fi (`wlan0` / `bcmdhd`) | Çalışıyor | 5 GHz & 2.4 GHz (`wpasupplicant` + `NetworkManager` D-Bus) |
-| USB RNDIS SSH (`10.15.19.82`) | Çalışıyor | `04E8:6863`, `wceis=1`, `426 Mbps` |
-| Ses (`Lucky_CS47L91_S`) | Kısmen | `PulseAudio 14.2` + `pulseaudio-modules-droid-jb2q` (`droid_card.primary`, `sink.primary-out`, `source.droid`), `880 Hz` akustik hoparlör->mikrofon geri-döngüsü doğrulandı; 3.5mm kulaklık fiziksel test bekliyor |
-| Bluetooth (`bcm4359` / `hci0`) | Kısmen | `herolte-bluetooth.service` (`/dev/ttySAC1`, `3000000 baud`, `N_HCI` H4) + `bluetoothd 5.66` ile `hci0` ve canlı tarama doğrulandı; eşleştirme hedef cihaz bekliyor |
-| Modem / RIL (`rild` + `ofono`) | Kısmen | `rild` (`IRadio@1.4/slot1`) + `ofono 1.24` (`ofono-ril-binder-plugin`) bağlantısı doğrulandı (`G930FXXS8ETCA`, `SimManager Present: false` — fiziksel SIM yok) |
-| Sensörler & Termal/Güç | Kısmen | `iio-sensor-proxy` + `sensorfwd` (ivmeölçer/ışık/yakınlık/yönelim), `99-exynos8890-fimc-lock.rules` (`40–41°C` SoC, boşta kabuk `%0.0` CPU) ve DPMS doğrulandı; derin uyku/tuşlar kullanıcı varlığı bekliyor |
-| Resmi Pardus Uygulamaları & APT | Çalışıyor | `pardus-software`, `pardus-about`, `pardus-update`, `depo.pardus.org.tr` |
+</div>
 
-## Hızlı Başlangıç
-```bash
-# WSL2 / Debian-Ubuntu üzerinde tekrar üretilebilir Pardus 23 (yirmiuc, arm64) rootfs oluştur
-sudo bash scripts/build-pardus-mobile-rootfs.sh
+---
+
+## Canlı Cihaz Ekran Görüntüleri (Samsung Galaxy S7 `SM-G930F`)
+
+| Açılış Ekranı | Pardus Pure Ana Ekran | Yerel Mobil Ayarlar (Rust) | Çoklu Görev (`wlr-foreign-toplevel`) |
+| :---: | :---: | :---: | :---: |
+| ![Splash](docs/screenshots/pardus_pure_splash.png) | ![Home](docs/screenshots/pardus_pure_home.png) | ![Settings](docs/screenshots/pardus_pure_files.png) | ![Recents](docs/screenshots/pardus_pure_recents.png) |
+
+---
+
+## Mimari (`Cargo Workspace` — Saf Rust)
+
+```mermaid
+flowchart TB
+    PHOC["phoc Wayland Compositor (libhybris / hwcomposer)"]
+    SHELL["pardus-pure-shell (Rust • 773 KB)"]
+    CORE["pardus-pure-core (Rust Library)"]
+    APPS["pardus-pure-settings / files / calc (Rust + GTK4)"]
+
+    PHOC <-->|"wlr-layer-shell (BOTTOM / TOP / OVERLAY)"| SHELL
+    PHOC <-->|"wlr-foreign-toplevel-management"| CORE
+    SHELL --> CORE
+    CORE <-->|"sysfs / nmcli / bluetoothctl / OSK0"| SYS["Pardus 23 (yirmiuc) • Linux 3.18.140"]
+    APPS --> CORE
 ```
+
+- **`crates/pardus-pure-core`**: Obsidyen (`#0B0D12`) & Pardus Altın (`#F5A623`) tema token'ları, gerçek Wayland `zwlr_foreign_toplevel_manager_v1` pencere yöneticisi, pil/sıcaklık/parlaklık/Wi-Fi/BT/OSK sistem köprüsü ve birim testleri.
+- **`crates/pardus-pure-shell`**: 773 KB derlenmiş `aarch64` Rust mobil kabuk — hareket çubuğu (`Gesture Pill`), `Layer::Top`/`Layer::Bottom` geçişli ana ekran, tıklama-geçirgen gece ışığı katmanı, hızlı kontrol şeridi ve canlı `wlr-foreign-toplevel` kartlı çoklu görev.
+- **`crates/pardus-pure-settings`**: Masaüstü `gnome-control-center` yerine alt sekmeli (`Ağ`, `Ekran`, `Ses`, `Sistem`) yerel Rust + GTK4 Ayarlar uygulaması.
+- **`crates/pardus-pure-files`**: Başparmak erişimli yerel Rust + GTK4 Dosyalar uygulaması.
+- **`crates/pardus-pure-calc`**: Anında açılan yerel Rust + GTK4 Hesap Makinesi.
+
+---
+
+## Doğrulanmış Donanım Matrisi (`SM-G930F` / `herolte`)
+
+Detaylı kanıtlar, loglar ve test kayıtları için [docs/DURUM.md](docs/DURUM.md) ve kurtarma adımları için [docs/KURTARMA.md](docs/KURTARMA.md) dosyalarına bakın.
+
+| Bileşen | Durum | Detay |
+|---|---|---|
+| **Çekirdek & Rootfs** | ✅ Çalışıyor | Pardus 23 (`yirmiuc`, `arm64`) microSD `/dev/mmcblk0p3`, Linux `3.18.140` (Halium 11) |
+| **Ekran & GPU** | ✅ Çalışıyor | `ARM Mali-T880` (`libhybris` + `phoc`), 60 Hz, 90° döndürme & parlaklık (`brightnessctl`) |
+| **Açılış Süresi & Splash** | ✅ Çalışıyor | `graphical.target` `14.26s`, Apple tarzı saf siyah + beyaz Pardus logosu |
+| **Dokunmatik & Türkçe Q/F Klavye** | ✅ Çalışıyor | `sec_touchscreen`, `squeekboard` Türkçe Q (`tr`) & F (`tr+f`) |
+| **Wi-Fi & USB RNDIS** | ✅ Çalışıyor | `wlan0` (`NetworkManager`/`wpasupplicant`) + USB `10.15.19.82` |
+| **Bluetooth** | ✅ Çalışıyor | BCM4359 `hci0` (`/dev/ttySAC1`, `herolte-bluetooth.service`), A2DP & tarama |
+| **Ses (Hoparlör / Ahize / Mik.)** | ✅ Çalışıyor | `pulseaudio 14.2` + `droid_card.primary` (`sink.primary-out`, `source.droid`) |
+| **Modem / RIL** | ✅ Çalışıyor | `ofono 1.24` + `ofono-ril-binder-plugin` (`/ril_0`, `Powered: true`) |
+| **Isıl Yönetim** | ⚠️ Kısmen | `99-exynos8890-fimc-lock.rules` ile `30–44°C` (kamera sürücüsü geçici olarak kilitli) |
+
+---
+
+## Derleme ve Test
+
+```bash
+# Yerel doğrulama (format, clippy, birim testleri)
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# Samsung Galaxy S7 (aarch64, Pardus 23 sysroot) çapraz derleme
+bash scripts/build-rust-arm64.sh
+```
+
+> **Not:** Bu proje bağımsız bir açık kaynak topluluk çalışmasıdır; TÜBİTAK ULAKBİM'in resmî ürünü değildir.

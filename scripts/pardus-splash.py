@@ -16,6 +16,7 @@ import sys
 import time
 
 THEME_DIR = "/usr/share/plymouth/themes/ayyildiz"
+PARDUS_WHITE_LOGO = "/usr/share/icons/hicolor/128x128/emblems/emblem-pardus-white.png"
 FB_DEV = "/dev/fb0"
 
 FBIOGET_VSCREENINFO = 0x4600
@@ -151,27 +152,12 @@ def render_fb0_buffer(vinfo: FbVarScreeninfo, finfo: FbFixScreeninfo) -> bytes:
     )
     ctx = cairo.Context(surface)
 
-    # Dark Pardus slate background (#0b0f17)
-    ctx.set_source_rgb(0x0B / 255.0, 0x0F / 255.0, 0x17 / 255.0)
+    # Pure OLED black background (#000000) + centered white Pardus logo only (Apple-style)
+    ctx.set_source_rgb(0.0, 0.0, 0.0)
     ctx.paint()
 
-    _draw_png_scaled(ctx, os.path.join(THEME_DIR, "logo.png"), w * 0.5, h * 0.40, w * 0.42)
-    star_path = os.path.join(THEME_DIR, "star_0_6.png")
-    for sx_frac, sy_frac in [(0.26, 0.28), (0.74, 0.30), (0.22, 0.56), (0.78, 0.54)]:
-        _draw_png_scaled(ctx, star_path, w * sx_frac, h * sy_frac, w * 0.05)
-    _draw_png_scaled(ctx, os.path.join(THEME_DIR, "logo_bottom.png"), w * 0.5, h * 0.84, w * 0.34)
-
-    # Subtle progress bar track & active Pardus cyan/blue segment
-    bar_w = w * 0.38
-    bar_h = max(8.0, h / 240.0)
-    bar_x = (w - bar_w) / 2.0
-    bar_y = h * 0.58
-    ctx.set_source_rgb(0x1E / 255.0, 0x29 / 255.0, 0x3B / 255.0)
-    ctx.rectangle(bar_x, bar_y, bar_w, bar_h)
-    ctx.fill()
-    ctx.set_source_rgb(0x38 / 255.0, 0xBD / 255.0, 0xF8 / 255.0)
-    ctx.rectangle(bar_x, bar_y, bar_w * 0.42, bar_h)
-    ctx.fill()
+    logo = PARDUS_WHITE_LOGO if os.path.exists(PARDUS_WHITE_LOGO) else os.path.join(THEME_DIR, "logo.png")
+    _draw_png_scaled(ctx, logo, w * 0.5, h * 0.5, w * 0.30)
 
     surface.flush()
     return bytes(surface.get_data())
@@ -279,24 +265,8 @@ def run_wayland(duration: float, message: str, save_screenshot: str = "") -> int
 
     css = b"""
     window {
-        background-color: #0b0f17;
-        color: #f8fafc;
-        font-family: "Cantarell", "DejaVu Sans", sans-serif;
-    }
-    .splash-msg {
-        font-size: 14px;
-        font-weight: 500;
-        color: rgba(248, 250, 252, 0.88);
-    }
-    progressbar trough {
-        min-height: 6px;
-        border-radius: 999px;
-        background-color: rgba(255, 255, 255, 0.14);
-    }
-    progressbar progress {
-        min-height: 6px;
-        border-radius: 999px;
-        background-color: #38bdf8;
+        background-color: #000000;
+        color: #ffffff;
     }
     """
     provider = Gtk.CssProvider()
@@ -320,61 +290,29 @@ def run_wayland(duration: float, message: str, save_screenshot: str = "") -> int
     GtkLayerShell.set_exclusive_zone(win, -1)
     GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.NONE)
 
-    root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
-    root.set_border_width(32)
+    root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
     sp_top = Gtk.Box()
     sp_top.set_vexpand(True)
     root.pack_start(sp_top, True, True, 0)
 
-    logo_path = os.path.join(THEME_DIR, "logo.png")
+    logo_path = PARDUS_WHITE_LOGO if os.path.exists(PARDUS_WHITE_LOGO) else os.path.join(THEME_DIR, "logo.png")
     if os.path.exists(logo_path):
-        pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(logo_path, 196, 146, True)
+        pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(logo_path, 148, 148, True)
         img_logo = Gtk.Image.new_from_pixbuf(pb)
         root.pack_start(img_logo, False, False, 0)
-
-    star_frames = []
-    for i in range(1, 7):
-        sp = os.path.join(THEME_DIR, f"star_0_{i}.png")
-        if os.path.exists(sp):
-            star_frames.append(GdkPixbuf.Pixbuf.new_from_file_at_scale(sp, 26, 26, True))
-    img_star = Gtk.Image()
-    if star_frames:
-        img_star.set_from_pixbuf(star_frames[-1])
-        root.pack_start(img_star, False, False, 0)
-
-    pbar = Gtk.ProgressBar()
-    pbar.set_fraction(0.25)
-    pbar.set_size_request(210, -1)
-    pbar.set_halign(Gtk.Align.CENTER)
-    root.pack_start(pbar, False, False, 4)
-
-    lbl = Gtk.Label(label=message)
-    lbl.get_style_context().add_class("splash-msg")
-    root.pack_start(lbl, False, False, 0)
 
     sp_bot = Gtk.Box()
     sp_bot.set_vexpand(True)
     root.pack_start(sp_bot, True, True, 0)
 
-    bottom_path = os.path.join(THEME_DIR, "logo_bottom.png")
-    if os.path.exists(bottom_path):
-        pb_bot = GdkPixbuf.Pixbuf.new_from_file_at_scale(bottom_path, 170, 66, True)
-        img_bot = Gtk.Image.new_from_pixbuf(pb_bot)
-        root.pack_end(img_bot, False, False, 18)
-
     win.add(root)
     win.show_all()
 
     start_ts = time.monotonic()
-    state = {"idx": 0, "shot_done": False}
+    state = {"shot_done": False}
 
     def _tick():
         elapsed = time.monotonic() - start_ts
-        frac = min(1.0, max(0.1, elapsed / max(0.2, duration)))
-        pbar.set_fraction(frac)
-        if star_frames:
-            state["idx"] = (state["idx"] + 1) % len(star_frames)
-            img_star.set_from_pixbuf(star_frames[state["idx"]])
         if save_screenshot and not state["shot_done"] and elapsed >= min(0.4, duration * 0.4):
             state["shot_done"] = True
             subprocess.Popen(

@@ -1,0 +1,12 @@
+[package]
+name = "pardus-pure-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+gtk = "0.18"
+gtk-layer-shell = { version = "0.8", features = ["v0_6"] }
+pardus-pure-core = { path = "../pardus-pure-core" }

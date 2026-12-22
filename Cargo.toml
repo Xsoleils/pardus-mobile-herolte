@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pardus-pure-core",
+    "crates/pardus-pure-shell",
+    "crates/pardus-pure-settings",
+    "crates/pardus-pure-files",
+    "crates/pardus-pure-calc",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+authors = ["Yusuf (@Xsoleils)"]
+repository = "https://github.com/Xsoleils/pardus-mobile-herolte"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = "z"
