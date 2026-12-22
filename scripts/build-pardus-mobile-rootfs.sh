@@ -74,7 +74,7 @@ Package: *
 Pin: origin production.repo.droidian.org
 Pin-Priority: 400
 
-Package: adaptation-hybris* libhybris* *hybris* lxc-android* halium-* droidian-* bluebinder* libgbinder* libgrilio* libwlroots* phoc* phosh* pulseaudio-modules-droid* pulseaudio-config-droid* udev-config-hybris* sensorfw* hadess-sensorfw-proxy* timekeeper*
+Package: adaptation-hybris* libhybris* *hybris* lxc-android* halium-* droidian-* bluebinder* libgbinder* libgrilio* libmce-glib* libwspcodec* ofono* libwlroots* phoc* phosh* libfeedback* feedbackd* libgmobile* pulseaudio* libpulse* udev-config-hybris* sensorfw* hadess-sensorfw-proxy* timekeeper*
 Pin: origin production.repo.droidian.org
 Pin-Priority: 900
 EOF
@@ -84,12 +84,15 @@ apt-get install -y --no-install-recommends \
     systemd systemd-sysv dbus udev kmod iproute2 iputils-ping \
     locales tzdata sudo curl wget gnupg \
     openssh-server network-manager bluez rfkill lxc \
-    pulseaudio \
+    pulseaudio pulseaudio-utils pulseaudio-module-bluetooth alsa-utils \
     pardus-software pardus-about pardus-power-manager \
     fonts-dejavu-core fonts-noto-core
 
 apt-get install -y --no-install-recommends \
-    adaptation-hybris-api30 adaptation-hybris-phosh hybris-usb \
+    adaptation-hybris droidian-quirks-api30 timekeeper bluebinder \
+    pulseaudio-config-droid pulseaudio-modules-droid-jb2q pulseaudio-modules-droid-hidl \
+    ofono ofono-ril-binder-plugin ofono-config-ril-binder ofono-scripts \
+    adaptation-hybris-phosh hybris-usb \
     phosh phoc squeekboard wlsunset wlr-randr evtest libinput-tools \
     gnome-calls chatty kgx nautilus \
     python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 libgtk-layer-shell0
@@ -201,6 +204,188 @@ RestartSec=5s
 EOF
 chmod 0755 /etc/systemd/system/bluebinder.service.d
 chmod 0644 /etc/systemd/system/bluebinder.service.d/10-herolte-boot.conf
+
+# Samsung Galaxy S7 (herolte) BCM4359 Bluetooth UART (/dev/ttySAC1) 3 Mbps attach helper
+# (Kernel 3.18.140 has CONFIG_BACKPORT_BT_HCIUART_BCM=y without CONFIG_BACKPORT_BT_HCIVHCI)
+mkdir -p /usr/local/bin
+cat > /usr/local/bin/herolte-bt-attach <<'BT_EOF'
+#!/usr/bin/env python3
+"""Attach Samsung Galaxy S7 (herolte) BCM4359 Bluetooth UART (/dev/ttySAC1) at 3 Mbps."""
+
+import fcntl
+import os
+import select
+import signal
+import socket
+import struct
+import sys
+import termios
+import time
+
+TTY_DEV = "/dev/ttySAC1"
+FW_CANDIDATES = (
+    "/android/vendor/firmware/bcm4359C0_semco.hcd",
+    "/android/vendor/firmware/bcm4359C0_murata.hcd",
+)
+BDADDR_FILE = "/android/efs/bluetooth/bt_addr"
+RFKILL_STATE = "/sys/class/rfkill/rfkill0/state"
+
+TIOCSETD = 0x5423
+N_HCI = 15
+HCIUARTSETPROTO = 0x400455C8
+HCI_UART_H4 = 0
+
+
+def sd_notify(msg: str) -> None:
+    addr = os.environ.get("NOTIFY_SOCKET")
+    if not addr:
+        return
+    if addr.startswith("@"):
+        addr = "\0" + addr[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        sock.sendto(msg.encode("utf-8"), addr)
+
+
+def set_baud(fd: int, baud_const: int) -> None:
+    attrs = termios.tcgetattr(fd)
+    attrs[0] = 0
+    attrs[1] = 0
+    attrs[2] = termios.CS8 | termios.CLOCAL | termios.CREAD | termios.CRTSCTS
+    attrs[3] = 0
+    attrs[4] = baud_const
+    attrs[5] = baud_const
+    termios.tcsetattr(fd, termios.TCSANOW, attrs)
+
+
+def read_evt(fd: int, timeout: float = 2.0) -> bytes:
+    buf = bytearray()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rem = max(0.05, deadline - time.monotonic())
+        r, _, _ = select.select([fd], [], [], rem)
+        if not r:
+            continue
+        chunk = os.read(fd, 256)
+        if not chunk:
+            continue
+        buf.extend(chunk)
+        if len(buf) >= 3 and buf[0] == 0x04:
+            need = 3 + buf[2]
+            if len(buf) >= need:
+                return bytes(buf[:need])
+    raise TimeoutError(f"HCI event timeout, partial={buf.hex()}")
+
+
+def hci_cmd(fd: int, opcode: int, payload: bytes = b"") -> bytes:
+    pkt = struct.pack("<BHB", 0x01, opcode, len(payload)) + payload
+    os.write(fd, pkt)
+    evt = read_evt(fd)
+    if evt[1] != 0x0E or len(evt) < 7 or evt[6] != 0x00:
+        raise RuntimeError(f"HCI cmd 0x{opcode:04x} failed: {evt.hex()}")
+    return evt
+
+
+def reset_rfkill() -> None:
+    if os.path.exists(RFKILL_STATE):
+        with open(RFKILL_STATE, "w", encoding="ascii") as f:
+            f.write("0\n")
+        time.sleep(0.4)
+        with open(RFKILL_STATE, "w", encoding="ascii") as f:
+            f.write("1\n")
+        time.sleep(0.8)
+
+
+def main() -> int:
+    fw_path = next((p for p in FW_CANDIDATES if os.path.exists(p)), None)
+    if not fw_path:
+        print("BCM4359 firmware .hcd not found under /android/vendor/firmware", file=sys.stderr)
+        return 1
+
+    reset_rfkill()
+    fd = os.open(TTY_DEV, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        set_baud(fd, termios.B115200)
+        termios.tcflush(fd, termios.TCIOFLUSH)
+
+        hci_cmd(fd, 0x0C03)
+        hci_cmd(fd, 0xFC2E)
+        time.sleep(0.05)
+
+        with open(fw_path, "rb") as f:
+            fw = f.read()
+        pos = 0
+        while pos < len(fw):
+            opcode, plen = struct.unpack_from("<HB", fw, pos)
+            pos += 3
+            payload = fw[pos : pos + plen]
+            pos += plen
+            hci_cmd(fd, opcode, payload)
+
+        time.sleep(0.25)
+        hci_cmd(fd, 0x0C03)
+
+        if os.path.exists(BDADDR_FILE):
+            with open(BDADDR_FILE, "r", encoding="ascii") as f:
+                addr_s = f.read().strip()
+            parts = addr_s.split(":")
+            if len(parts) == 6:
+                bdaddr = bytes(int(x, 16) for x in reversed(parts))
+                hci_cmd(fd, 0xFC01, bdaddr)
+
+        hci_cmd(fd, 0xFC18, struct.pack("<HI", 0, 3000000))
+        set_baud(fd, termios.B3000000)
+        time.sleep(0.05)
+        hci_cmd(fd, 0x0C03)
+
+        fcntl.ioctl(fd, TIOCSETD, struct.pack("i", N_HCI))
+        fcntl.ioctl(fd, HCIUARTSETPROTO, HCI_UART_H4)
+    except Exception:
+        os.close(fd)
+        raise
+
+    running = True
+
+    def stop_handler(_sig: int, _frame: object) -> None:
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGTERM, stop_handler)
+    signal.signal(signal.SIGINT, stop_handler)
+    sd_notify("READY=1\nSTATUS=BCM4359 hci0 attached on /dev/ttySAC1 at 3000000 baud\n")
+
+    while running:
+        signal.pause()
+
+    os.close(fd)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+BT_EOF
+chmod 0755 /usr/local/bin/herolte-bt-attach
+
+cat > /etc/systemd/system/herolte-bluetooth.service <<'EOF'
+[Unit]
+Description=Samsung Galaxy S7 (herolte) BCM4359 Bluetooth UART Attach
+After=android-mount.service systemd-rfkill.service
+Wants=android-mount.service
+Before=bluetooth.service
+ConditionPathExists=/dev/ttySAC1
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/bin/herolte-bt-attach
+Restart=on-failure
+RestartSec=3s
+TimeoutStartSec=20
+
+[Install]
+WantedBy=bluetooth.target
+WantedBy=multi-user.target
+EOF
+chmod 0644 /etc/systemd/system/herolte-bluetooth.service
 
 # Wait for sensorfwd Hybris sensor manager initialization before starting iio-sensor-proxy
 mkdir -p /etc/systemd/system/iio-sensor-proxy.service.d
@@ -790,7 +975,7 @@ LXC_PRE_EOF
 chmod 0755 /var/lib/lxc/android/pre-start.sh
 
 systemctl disable phosh >/dev/null 2>&1 || true
-systemctl enable ssh NetworkManager pardus-mobile pardus-boot-splash usb-tethering android-mount lxc@android || true
+systemctl enable ssh NetworkManager pardus-mobile pardus-boot-splash usb-tethering android-mount lxc@android herolte-bluetooth bluetooth ofono || true
 rm -rf /var/cache/apt/archives/*.deb /tmp/*
 CHROOT
 
@@ -829,5 +1014,5 @@ fi
 
 echo "=== [6/6] Verifying Pardus 23 Mobile rootfs ==="
 cat "$ROOTFS/etc/os-release"
-chroot "$ROOTFS" dpkg -l systemd libc6 phosh phoc adaptation-hybris-api30 adaptation-hybris-phosh libhybris pardus-software pardus-about hybris-usb | grep -E '^ii'
+chroot "$ROOTFS" dpkg -l systemd libc6 phosh phoc adaptation-hybris droidian-quirks-api30 libhybris pulseaudio pulseaudio-modules-droid-jb2q ofono ofono-ril-binder-plugin pardus-software pardus-about hybris-usb | grep -E '^ii'
 echo "=== DONE: $ROOTFS ==="
