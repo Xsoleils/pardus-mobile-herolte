@@ -1,0 +1,25 @@
+name: Pardus Mobile CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ShellCheck
+        uses: ludeeus/action-shellcheck@master
+        with:
+          scandir: ./scripts
+          severity: warning
+
+      - name: Python Syntax & Lint
+        run: |
+          python3 -m py_compile shell/pardus-mobile-shell.py
+          pip install ruff
+          ruff check shell/pardus-mobile-shell.py

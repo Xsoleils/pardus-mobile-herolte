@@ -5,6 +5,7 @@
 set -euo pipefail
 
 ROOTFS="${1:-/home/gemini/pardus23-mobile-build/rootfs}"
+CLEAN_BUILD="${CLEAN_BUILD:-0}"
 PARDUS_MIRROR="${PARDUS_MIRROR:-http://depo.pardus.org.tr/pardus}"
 DEBOOTSTRAP_SCRIPT="${DEBOOTSTRAP_SCRIPT:-/usr/share/debootstrap/scripts/bookworm}"
 UT_VENDOR_IMG="${UT_VENDOR_IMG:-}"
@@ -16,18 +17,21 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 echo "=== [1/6] Bootstrapping Pardus 23 (yirmiuc-deb, arm64, systemd 252) into $ROOTFS ==="
+if [ "$CLEAN_BUILD" = "1" ] && [ -d "$ROOTFS" ]; then
+    rm -rf "$ROOTFS"
+fi
 mkdir -p "$(dirname "$ROOTFS")"
 if [ ! -f "$ROOTFS/etc/debian_version" ]; then
-    debootstrap --arch=arm64 --no-check-gpg --variant=minbase \
+    debootstrap --arch=arm64 --variant=minbase \
         yirmiuc-deb "$ROOTFS" "$PARDUS_MIRROR" "$DEBOOTSTRAP_SCRIPT"
 fi
 
 echo "=== [2/6] Configuring Pardus 23 APT sources (yirmiuc + yirmiuc-deb + security) ==="
 rm -f "$ROOTFS/etc/apt/sources.list.d/"* 2>/dev/null || true
 cat > "$ROOTFS/etc/apt/sources.list" <<'EOF'
-deb [trusted=yes] http://depo.pardus.org.tr/pardus yirmiuc main contrib non-free non-free-firmware
-deb [trusted=yes] http://depo.pardus.org.tr/pardus yirmiuc-deb main contrib non-free non-free-firmware
-deb [trusted=yes] http://depo.pardus.org.tr/guvenlik yirmiuc-deb main contrib non-free non-free-firmware
+deb http://depo.pardus.org.tr/pardus yirmiuc main contrib non-free non-free-firmware
+deb http://depo.pardus.org.tr/pardus yirmiuc-deb main contrib non-free non-free-firmware
+deb http://depo.pardus.org.tr/guvenlik yirmiuc-deb main contrib non-free non-free-firmware
 EOF
 
 echo "=== [3/6] Mounting chroot virtual filesystems ==="
@@ -47,11 +51,10 @@ trap cleanup EXIT
 
 echo "=== [4/6] Installing Pardus 23 base, Halium-11 (Droidian bookworm), Phosh & herolte fixes ==="
 chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive bash -e <<'CHROOT'
-APT_BOOT="-o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false -o Acquire::AllowInsecureRepositories=true -o APT::Get::AllowUnauthenticated=true"
 rm -rf /var/lib/apt/lists/*
-apt-get $APT_BOOT update
-apt-get $APT_BOOT install -y -f
-apt-get $APT_BOOT install -y --no-install-recommends perl ca-certificates pardus-archive-keyring
+apt-get update
+apt-get install -y -f
+apt-get install -y --no-install-recommends perl ca-certificates pardus-archive-keyring
 dpkg --configure -a
 
 cat > /etc/apt/sources.list <<'EOF'
@@ -61,7 +64,7 @@ deb http://depo.pardus.org.tr/guvenlik yirmiuc-deb main contrib non-free non-fre
 EOF
 
 cat > /etc/apt/sources.list.d/droidian-halium.list <<'EOF'
-deb [trusted=yes] https://production.repo.droidian.org/ bookworm main
+deb https://production.repo.droidian.org/ bookworm main
 EOF
 
 cat > /etc/apt/preferences.d/99-pardus-halium.pref <<'EOF'
@@ -129,11 +132,12 @@ ensure_android_group drmrpc 1026
 ensure_android_group mediacodec 1046
 ensure_android_group cameraserver 1047
 
-# Create user 'pardus' (UID 1000, password: pardus) and enforce ownership/permissions
+# Create user 'pardus' (UID 1000) and force password change on first login
 if ! id pardus >/dev/null 2>&1; then
     useradd -m -u 1000 -s /bin/bash -G sudo,video,audio,input,plugdev,netdev,render,android_input,graphics,radio,camera pardus
     echo "pardus:pardus" | chpasswd
-    echo "root:pardus" | chpasswd
+    chage -d 0 pardus
+    passwd -l root
 else
     usermod -aG sudo,video,audio,input,plugdev,netdev,render,android_input,graphics,radio,camera pardus
 fi
@@ -158,11 +162,11 @@ cat > /etc/fstab <<'EOF'
 /dev/mmcblk0p3  /  ext4  defaults,noatime  0  0
 EOF
 
-# SSH config
+# SSH config (key-only root login, disable password authentication by default)
 mkdir -p /etc/ssh/sshd_config.d
 cat > /etc/ssh/sshd_config.d/99-pardus-mobile.conf <<'EOF'
-PermitRootLogin yes
-PasswordAuthentication yes
+PermitRootLogin prohibit-password
+PasswordAuthentication no
 EOF
 
 # Override phosh user to pardus
@@ -205,14 +209,14 @@ EOF
 mkdir -p /etc/udev/rules.d
 cat > /etc/udev/rules.d/70-exynos8890.rules <<'EOF'
 # Exynos 8890 (herolte) device permissions without colliding UID 1000 'system'
-KERNEL=="mali0", MODE="0666"
-KERNEL=="ion", MODE="0666"
-KERNEL=="ump", MODE="0666"
-KERNEL=="fimg2d", MODE="0666"
-KERNEL=="binder", MODE="0666"
-KERNEL=="hwbinder", MODE="0666"
-KERNEL=="vndbinder", MODE="0666"
-KERNEL=="ashmem", MODE="0666"
+KERNEL=="mali0", GROUP="video", MODE="0660"
+KERNEL=="ion", GROUP="video", MODE="0660"
+KERNEL=="ump", GROUP="video", MODE="0660"
+KERNEL=="fimg2d", GROUP="video", MODE="0660"
+KERNEL=="binder", GROUP="video", MODE="0660"
+KERNEL=="hwbinder", GROUP="video", MODE="0660"
+KERNEL=="vndbinder", GROUP="video", MODE="0660"
+KERNEL=="ashmem", GROUP="video", MODE="0660"
 
 # Prevent unprivileged v4l2/pipewire probing on Exynos fimc-is2 video nodes (kernel panic guard)
 SUBSYSTEM=="video4linux", KERNEL=="video*", OWNER="root", GROUP="root", MODE="0600"
