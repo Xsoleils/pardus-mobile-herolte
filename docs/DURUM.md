@@ -141,9 +141,9 @@
 ## 7. Güvenlik, Build, CI & Kullanıcı Onayı Bekleyen Maddeler
 | Alan | Durum | Tespit Edilen Sorun / Not |
 |---|---|---|
-| Build Betiği (`scripts/build-pardus-mobile-rootfs.sh`) | Çalışıyor | Aşama 1–5 tam senkronize: `99-pardus-halium.pref` (`pulseaudio*`, `libpulse*`, `ofono*`, `libfeedback*`), `pulseaudio-modules-droid-jb2q` + `droid-hidl`, `herolte-bt-attach` + `herolte-bluetooth.service`, `ofono-ril-binder-plugin`, `pardus-splash`, `squeekboard` `tr`/`tr+f`, `wlsunset`/`wlr-randr`/`evtest` |
+| Build Betiği (`scripts/build-pardus-mobile-rootfs.sh`) | Çalışıyor | Aşama 1–5 + canlı kök-dosya-sistemi eşliği tam senkronize: `mount-android.sh` (`find_partition_path`/`parse_mount_flags`), `android-mount.service`, `phoc.ini` (`scale = 3`), `70-exynos8890.rules`, `usb-tethering` `10-herolte-delay.conf`, `99-pardus-halium.pref`, `pulseaudio-modules-droid-jb2q` + `droid-hidl`, `herolte-bt-attach` + `herolte-bluetooth.service`, `ofono-ril-binder-plugin`, `pardus-splash` (`+x`), `squeekboard` `tr`/`tr+f` + `99-pardus-mobile.gschema.override` ve zombi-süreç temizleyicili `pardus-mobile-shell.py` |
 | SSH & Aygıt İzinleri | Bozuk | `PermitRootLogin yes`, `PasswordAuthentication yes`, bazı Android düğümlerinde `0666` |
-| GitHub Actions CI & Otomatik Testler | Çalışıyor | `.github/workflows/ci.yml` (`ShellCheck`, `py_compile`, `ruff`) `0` hata ile geçiyor |
+| GitHub Actions CI & Otomatik Testler | Çalışıyor | `.github/workflows/ci.yml` (`ShellCheck`, `py_compile`, `ruff`) `0` hata ile geçiyor (`51154863028`, `conclusion=success`) |
 
 ### Kullanıcı Onayı ve Fiziksel Varlık Bekleyen Maddeler (Reboot / `/dev/sda5` Yapılmadı)
 - **Canlı cihaz kesintisiz korundu:** `backups\`, `/dev/sda6` (`RECOVERY`), `/dev/sda14`, `/dev/sda18` (Ubuntu Touch) alanlarına dokunulmadı; `/dev/sda5` (`BOOT`) **flaşlanmadı** ve cihaz **reboot edilmedi** (`uptime > 1h 12m`).
