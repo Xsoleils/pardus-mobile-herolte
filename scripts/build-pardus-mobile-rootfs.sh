@@ -556,6 +556,44 @@ WantedBy=sysinit.target
 EOF
 chmod 0644 /etc/systemd/system/pardus-boot-splash.service
 
+# Phoc compositor output scaling for herolte (1440x2560 @ scale 3)
+mkdir -p /etc/phosh
+cat > /etc/phosh/phoc.ini <<'EOF'
+#[core]
+#xwayland=false
+
+#[output:DSI-1]
+#scale = 2
+
+[output:HWCOMPOSER-1]
+scale = 3
+
+[output:Virtual-1]
+# For the x86 VM using QXL to get a phone like geometry
+modeline = 87.25  720 776 848 976  1440 1443 1453 1493 -hsync +vsync
+mode = 720x1440
+scale = 2
+
+[output:X11-1]
+mode = 360x720
+#rotate = 90
+#scale = 1
+
+[output:WL-1]
+mode = 360x720
+#rotate = 90
+#scale = 1
+
+[output:HEADLESS-1]
+mode = 720x1440
+#rotate = 90
+scale = 2
+
+[output:HWCOMPOSER-2]
+scale = 3
+EOF
+chmod 0644 /etc/phosh/phoc.ini
+
 # Pardus Mobile Shell session & shutdown Wayland splash
 cat > /usr/local/bin/pardus-mobile-launch <<'EOF'
 #!/bin/sh
@@ -646,43 +684,195 @@ cat > /etc/NetworkManager/conf.d/99-unmanaged-usb.conf <<'EOF'
 unmanaged-devices=interface-name:rndis0;interface-name:usb0
 EOF
 
-# Exynos 8890 / herolte udev rules (0600 root:root on video* prevents fimc-is2 panic)
+# Exynos 8890 / herolte udev rules (0600 root:root on video*/v4l-subdev* prevents fimc-is2 panic)
 mkdir -p /etc/udev/rules.d
 cat > /etc/udev/rules.d/70-exynos8890.rules <<'EOF'
-# Exynos 8890 (herolte) device permissions without colliding UID 1000 'system'
-KERNEL=="mali0", GROUP="video", MODE="0660"
-KERNEL=="ion", GROUP="video", MODE="0660"
-KERNEL=="ump", GROUP="video", MODE="0660"
-KERNEL=="fimg2d", GROUP="video", MODE="0660"
-KERNEL=="binder", GROUP="video", MODE="0660"
-KERNEL=="hwbinder", GROUP="video", MODE="0660"
-KERNEL=="vndbinder", GROUP="video", MODE="0660"
-KERNEL=="ashmem", GROUP="video", MODE="0660"
+# Exynos8890 / Galaxy S7 (herolte) udev rules for Pardus Mobile 23
+# Adapted from UT 70-exynos8890.rules (no duplicate UID 1000 user 'system';
+# mali0/ion/ump/fimg2d/binders/ashmem 0666; video*/v4l-subdev* strictly 0600 root:root)
 
-# Prevent unprivileged v4l2/pipewire probing on Exynos fimc-is2 video nodes (kernel panic guard)
-SUBSYSTEM=="video4linux", KERNEL=="video*", OWNER="root", GROUP="root", MODE="0600"
-SUBSYSTEM=="video4linux", KERNEL=="v4l-subdev*", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="mali0", OWNER="root", GROUP="root", MODE="0666"
+ACTION=="add", KERNEL=="ion", OWNER="root", GROUP="root", MODE="0666"
+ACTION=="add", KERNEL=="ump", OWNER="root", GROUP="graphics", MODE="0666"
+ACTION=="add", KERNEL=="exynos-mem", OWNER="root", GROUP="graphics", MODE="0660"
+ACTION=="add", KERNEL=="video0", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video1", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video2", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video3", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video20", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="media0", OWNER="root", GROUP="camera", MODE="0660"
+ACTION=="add", KERNEL=="media1", OWNER="root", GROUP="graphics", MODE="0660"
+ACTION=="add", KERNEL=="v4l-subdev0", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev1", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev2", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev3", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev4", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev5", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev6", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev7", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev8", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev9", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev10", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev11", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev12", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev13", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev14", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev15", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev16", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev17", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev18", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev19", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev20", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev21", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="v4l-subdev32", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video23", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video26", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video24", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video27", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video29", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video30", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video31", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video50", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video51", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="m2m1shot_scaler0", OWNER="root", GROUP="graphics", MODE="0660"
+ACTION=="add", KERNEL=="m2m1shot_scaler1", OWNER="root", GROUP="cameraserver", MODE="0660"
+ACTION=="add", KERNEL=="video55", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="fimg2d", OWNER="root", GROUP="graphics", MODE="0666"
+ACTION=="add", KERNEL=="i2c-2", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="HPD", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="video6", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video7", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video8", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video9", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video101", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video102", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video103", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video104", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video105", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video106", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video109", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video110", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video111", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video112", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video120", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video121", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video122", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video130", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video131", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video132", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video140", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video141", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video142", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video150", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video151", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video152", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video160", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video161", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video170", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video171", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video172", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video173", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video174", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video180", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video210", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video211", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video212", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video213", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video214", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video215", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video216", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video217", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video218", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video219", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video220", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video221", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video222", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video223", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video224", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video225", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video227", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="video231", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="media2", OWNER="root", GROUP="video", MODE="0660"
+ACTION=="add", KERNEL=="m2m1shot_jpeg", OWNER="root", GROUP="video", MODE="0660"
+ACTION=="add", KERNEL=="video12", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="seiren", OWNER="root", GROUP="audio", MODE="0660"
+ACTION=="add", KERNEL=="umts_dm0", OWNER="root", GROUP="radio", MODE="0660"
+ACTION=="add", KERNEL=="umts_router", OWNER="root", GROUP="radio", MODE="0660"
+ACTION=="add", KERNEL=="umts_boot0", OWNER="root", GROUP="radio", MODE="0660"
+ACTION=="add", KERNEL=="umts_ipc0", OWNER="root", GROUP="radio", MODE="0660"
+ACTION=="add", KERNEL=="umts_ipc1", OWNER="root", GROUP="radio", MODE="0660"
+ACTION=="add", KERNEL=="umts_rfs0", OWNER="root", GROUP="radio", MODE="0660"
+ACTION=="add", KERNEL=="block/platform/155a0000.ufs/by-name/RADIO", OWNER="root", GROUP="radio", MODE="0660"
+ACTION=="add", KERNEL=="block/platform/155a0000.ufs/by-name/CP_DEBUG", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="umts*", OWNER="root", GROUP="radio", MODE="0660"
+ACTION=="add", KERNEL=="umts_csd", OWNER="root", GROUP="radio", MODE="0660"
+ACTION=="add", KERNEL=="smd4", OWNER="root", GROUP="radio", MODE="0660"
+ACTION=="add", KERNEL=="ssp_sensorhub", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="batch_io", OWNER="root", GROUP="root", MODE="0600"
+ACTION=="add", KERNEL=="iio:device*", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="bbd_sensor", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="bbd_control", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="bbd_packet", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="bbd_reliable", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="bbd_sio", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="bbd_patch", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="ttyBCM*", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="ovr*", OWNER="root", GROUP="root", MODE="0664"
+ACTION=="add", KERNEL=="tvr*", OWNER="root", GROUP="root", MODE="0664"
+ACTION=="add", KERNEL=="power_on_alarm", OWNER="root", GROUP="radio", MODE="0660"
+ACTION=="add", KERNEL=="rtc0", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="ttySAC0", OWNER="root", GROUP="radio", MODE="0660"
+ACTION=="add", KERNEL=="mobicore", OWNER="root", GROUP="root", MODE="0700"
+ACTION=="add", KERNEL=="mobicore-user", OWNER="root", GROUP="root", MODE="0666"
+ACTION=="add", KERNEL=="s5p-smem", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="vfsspi", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="esfp0", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="goodix_fp", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="qbt2000_fd", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="qbt2000_ipc", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="qbtspi", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="ttyGS*", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="block/platform/155a0000.ufs/by-name/PERSISTENT", OWNER="root", GROUP="root", MODE="0660"
+ACTION=="add", KERNEL=="block/platform/155a0000.ufs/by-name/STEADY", OWNER="root", GROUP="root", MODE="0660"
 
-# Touchscreen & input access for libinput / phoc (pardus belongs to 'input')
-SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHSCREEN}=="1", GROUP="input", MODE="0660", TAG+="uaccess"
-SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="*sec_touchscreen*|*sec_ts*", GROUP="input", MODE="0660", TAG+="uaccess"
+# fix binders
+ACTION=="add", KERNEL=="hwbinder", OWNER="root", GROUP="root", MODE="0666"
+ACTION=="add", KERNEL=="vndbinder", OWNER="root", GROUP="root", MODE="0666"
+
+# anbox/waydroid binders
+ACTION=="add", KERNEL=="anbox-binder", OWNER="root", GROUP="root", MODE="0666"
+ACTION=="add", KERNEL=="anbox-hwbinder", OWNER="root", GROUP="root", MODE="0666"
+ACTION=="add", KERNEL=="anbox-vndbinder", OWNER="root", GROUP="root", MODE="0666"
+
+# Halium binders & ashmem (0666 for libhybris/phosh)
+ACTION=="add", KERNEL=="binder", OWNER="root", GROUP="root", MODE="0666"
+ACTION=="add", KERNEL=="ashmem", OWNER="root", GROUP="root", MODE="0666"
+
+# Input & touchscreen (sec_ts) accessible to input group & logind uaccess
+ACTION=="add", SUBSYSTEM=="input", KERNEL=="event[0-9]*", OWNER="root", GROUP="input", MODE="0660", TAG+="uaccess"
+ACTION=="add", SUBSYSTEM=="input", KERNEL=="event[0-9]*", ATTRS{name}=="sec_ts", ENV{ID_INPUT}="1", ENV{ID_INPUT_TOUCHSCREEN}="1", GROUP="input", MODE="0660", TAG+="uaccess"
+ACTION=="add", KERNEL=="uhid", OWNER="root", GROUP="root", MODE="0660"
 EOF
+chmod 0644 /etc/udev/rules.d/70-exynos8890.rules
 
 cat > /etc/udev/rules.d/99-exynos8890-fimc-lock.rules <<'EOF'
 # Block broken Exynos 8890 fimc-is2 VIDIOC_ENUMINPUT infinite loop from user apps
 SUBSYSTEM=="video4linux", KERNEL=="video[0-9]*|v4l-subdev[0-9]*", TAG-="uaccess", OWNER="root", GROUP="root", MODE="0600"
 EOF
+chmod 0644 /etc/udev/rules.d/99-exynos8890-fimc-lock.rules
 
 # usb-tethering systemd drop-in & Samsung S7 RNDIS helper (accounts for 12s usb_notify delay)
 mkdir -p /etc/systemd/system/usb-tethering.service.d
 cat > /etc/systemd/system/usb-tethering.service.d/10-herolte-delay.conf <<'EOF'
 [Unit]
-After=systemd-udev-settle.service local-fs.target
+After=local-fs.target
 
 [Service]
+Type=notify
 Restart=on-failure
 RestartSec=3s
 EOF
+chmod 0644 /etc/systemd/system/usb-tethering.service.d/10-herolte-delay.conf
 
 cat > /usr/bin/usb-tethering <<'USB_EOF'
 #!/usr/bin/env bash
@@ -788,144 +978,232 @@ USB_EOF
 chmod 0755 /usr/bin/usb-tethering
 
 # Halium-11 / Linux 3.18 mount-android.sh (avoids 3.18 overlayfs EINVAL & 0-byte libselinux_stubs.so)
-mkdir -p /usr/sbin /var/lib/lxc/android/rootfs /android
+mkdir -p /usr/sbin /usr/lib/lxc-android /var/lib/lxc/android/rootfs /android
 cat > /usr/sbin/mount-android.sh <<'MOUNT_EOF'
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+# Pardus Mobile 23 (herolte / SM-G930F) Android container mount script
+# Linux 3.18.140 / Halium 11 compatible (no 3.18 EINVAL overlayfs, no 0-byte libselinux_stubs.so)
 
-ANDROID_ROOT="/android"
-LXC_ROOTFS="/var/lib/lxc/android/rootfs"
-ANDROID_IMG="/var/lib/lxc/android/android-rootfs.img"
-VENDOR_IMG="/var/lib/lxc/android/vendor.img"
-OVERLAY_DIR="/opt/halium-overlay"
-USERDATA_ANDROID="/var/lib/pardus-userdata/android-data"
+BIND_MOUNT_PATH="${BIND_MOUNT_PATH:-/var/lib/lxc/android/rootfs}"
 
-mkdir -p "$ANDROID_ROOT" "$LXC_ROOTFS" "$USERDATA_ANDROID"
+find_partition_path() {
+    label="$1"
+    for candidate in \
+        "/dev/disk/by-partlabel/${label}" \
+        "/dev/disk/by-name/${label}" \
+        "/dev/block/platform/155a0000.ufs/by-name/${label}" \
+        "/dev/block/by-name/${label}" \
+        "/dev/${label}"; do
+        if [ -e "$candidate" ]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
 
-if ! mountpoint -q "$ANDROID_ROOT"; then
-    if [ ! -f "$ANDROID_IMG" ]; then
-        echo "mount-android.sh: missing $ANDROID_IMG" >&2
-        exit 1
+parse_mount_flags() {
+    org_options="$1"
+    options=""
+    OLD_IFS="$IFS"
+    IFS=","
+    for opt in $org_options; do
+        case "$opt" in
+            *context*) continue ;;
+        esac
+        if [ -z "$options" ]; then
+            options="$opt"
+        else
+            options="${options},${opt}"
+        fi
+    done
+    IFS="$OLD_IFS"
+    echo "${options:-defaults}"
+}
+
+bind_overlay_entry() {
+    src="$1"
+    dst="$2"
+    if [ -e "$src" ] && [ -e "$dst" ]; then
+        if ! mountpoint -q -- "$dst"; then
+            mount -o bind "$src" "$dst"
+        fi
     fi
-    mount -o ro,loop "$ANDROID_IMG" "$ANDROID_ROOT"
+}
+
+# 1. Mount android-rootfs.img (ro) -> /android
+if ! mountpoint -q -- /android; then
+    for image in /var/lib/lxc/android/android-rootfs.img /userdata/android-rootfs.img; do
+        if [ -f "$image" ]; then
+            echo "mounting android-rootfs from $image -> /android"
+            mount -o ro "$image" /android || exit 1
+            break
+        fi
+    done
 fi
 
-mkdir -p "$ANDROID_ROOT/vendor" "$ANDROID_ROOT/mnt" "$ANDROID_ROOT/efs" "$ANDROID_ROOT/cpefs" "$ANDROID_ROOT/cache" "$ANDROID_ROOT/data"
-
-if [ -f "$VENDOR_IMG" ] && ! mountpoint -q "$ANDROID_ROOT/vendor"; then
-    mount -o ro,loop "$VENDOR_IMG" "$ANDROID_ROOT/vendor"
+if ! mountpoint -q -- /android; then
+    echo "E: /android failed to mount" >&2
+    exit 1
 fi
 
-if ! mountpoint -q "$ANDROID_ROOT/mnt"; then
-    mount -t tmpfs -o mode=0755,nosuid,nodev android_mnt "$ANDROID_ROOT/mnt"
+# 2. Mount vendor.img (ro) -> /android/vendor
+if ! mountpoint -q -- /android/vendor; then
+    for image in /var/lib/lxc/android/vendor.img /userdata/vendor.img; do
+        if [ -e "$image" ]; then
+            echo "mounting vendor from $image -> /android/vendor"
+            mount -o ro "$image" /android/vendor || exit 1
+            break
+        fi
+    done
 fi
 
-# Mount only primary fstab.samsungexynos8890 partitions (never .sd)
-FSTAB_FILE="$ANDROID_ROOT/vendor/etc/fstab.samsungexynos8890"
-if [ -r "$FSTAB_FILE" ]; then
-    while read -r src mnt fstype opts _rest; do
-        case "$src" in
+if ! mountpoint -q -- /android/vendor; then
+    echo "E: /android/vendor failed to mount" >&2
+    exit 1
+fi
+
+# 3. Mount tmpfs -> /android/mnt
+if ! mountpoint -q -- /android/mnt; then
+    mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /android/mnt || exit 1
+fi
+
+# 4. Mount ONLY /vendor/etc/fstab.samsungexynos8890 partitions (never fstab.*.sd, never USERDATA/sda18)
+fstab="/android/vendor/etc/fstab.samsungexynos8890"
+if [ -f "$fstab" ]; then
+    echo "checking fstab $fstab for additional mount points"
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            "#endhalium"*) break ;;
             ""|\#*) continue ;;
         esac
+        set -- $line
+        src="$1"
+        mnt="$2"
+        fstype="$3"
+        opts="$4"
+        [ -z "$src" ] || [ -z "$mnt" ] || [ -z "$fstype" ] || [ -z "$opts" ] && continue
+
         case "$mnt" in
-            /efs|/cpefs|/cache)
-                target="$ANDROID_ROOT$mnt"
-                mkdir -p "$target"
-                if [ -b "$src" ] && ! mountpoint -q "$target"; then
-                    mount -t "$fstype" -o ro,nosuid,nodev "$src" "$target" || true
-                fi
-                ;;
+            /system|/data|/|auto|/vendor|none|/misc) continue ;;
         esac
-    done < "$FSTAB_FILE"
-fi
+        case "$fstype" in
+            emmc|swap|mtd) continue ;;
+        esac
 
-if ! mountpoint -q "$ANDROID_ROOT/data"; then
-    mount -o bind "$USERDATA_ANDROID" "$ANDROID_ROOT/data"
-fi
+        label="${src##*/}"
+        [ -z "$label" ] && continue
+        [ "$label" = "USERDATA" ] || [ "$label" = "USERDATA_SD" ] && continue
 
-# Apply proven herolte halium-overlay mounts before --rbind
-if [ -d "$OVERLAY_DIR" ]; then
-    if [ -d "$OVERLAY_DIR/vendor/etc/wifi" ] && [ -d "$ANDROID_ROOT/vendor/etc/wifi" ]; then
-        mount -o bind "$OVERLAY_DIR/vendor/etc/wifi" "$ANDROID_ROOT/vendor/etc/wifi"
-    fi
-
-    if [ -f "$OVERLAY_DIR/vendor/bin/vndservicemanager" ] && [ -e "$ANDROID_ROOT/vendor/bin/vndservicemanager" ]; then
-        mount -o bind "$OVERLAY_DIR/vendor/bin/vndservicemanager" "$ANDROID_ROOT/vendor/bin/vndservicemanager"
-    fi
-
-    if [ -f "$OVERLAY_DIR/vendor/lib64/sensors.sensorhub.so" ] && [ -e "$ANDROID_ROOT/vendor/lib64/sensors.sensorhub.so" ]; then
-        mount -o bind "$OVERLAY_DIR/vendor/lib64/sensors.sensorhub.so" "$ANDROID_ROOT/vendor/lib64/sensors.sensorhub.so"
-    fi
-
-    for rel in \
-        system/etc/init/hw/init.rc \
-        system/etc/init/init.disabled.rc \
-        system/etc/vintf/manifest.xml
-    do
-        if [ -f "$OVERLAY_DIR/$rel" ] && [ -e "$ANDROID_ROOT/$rel" ]; then
-            mount -o bind "$OVERLAY_DIR/$rel" "$ANDROID_ROOT/$rel"
+        part_path=$(find_partition_path "$label") || continue
+        target="/android${mnt}"
+        [ -d "$target" ] || mkdir -p "$target" 2>/dev/null || continue
+        if ! mountpoint -q -- "$target"; then
+            mflags=$(parse_mount_flags "$opts")
+            echo "mounting $part_path as $target ($fstype, $mflags)"
+            mount -t "$fstype" -o "$mflags" "$part_path" "$target" || \
+                echo "W: failed to mount $part_path on $target" >&2
         fi
-    done
+    done < "$fstab"
+else
+    echo "W: $fstab not found" >&2
+fi
 
-    # Assemble /run/halium-vendor-init so utaudio.rc can live alongside ro vendor.img init scripts
-    if [ -d "$ANDROID_ROOT/vendor/etc/init" ]; then
+# 5. Bind Pardus self-contained android-data -> /android/data
+if ! mountpoint -q -- /android/data; then
+    if [ -d /var/lib/pardus-userdata/android-data ]; then
+        mount -o bind /var/lib/pardus-userdata/android-data /android/data || exit 1
+    elif [ -d /userdata/android-data ]; then
+        mount -o bind /userdata/android-data /android/data || exit 1
+    fi
+fi
+
+# 6. Merge utaudio.rc into /android/vendor/etc/init via tmpfs before binding individual rc files/masks
+OVERLAY="/opt/halium-overlay"
+if [ -d /android/vendor/etc/init ] && [ -f "${OVERLAY}/vendor/etc/init/utaudio.rc" ]; then
+    if ! mountpoint -q -- /android/vendor/etc/init; then
         mkdir -p /run/halium-vendor-init
-        if ! mountpoint -q /run/halium-vendor-init; then
-            mount -t tmpfs -o mode=0755 halium_vendor_init /run/halium-vendor-init
+        if ! mountpoint -q -- /run/halium-vendor-init; then
+            mount -t tmpfs -o mode=0755 tmpfs /run/halium-vendor-init || exit 1
         fi
-        cp -a "$ANDROID_ROOT/vendor/etc/init/." /run/halium-vendor-init/
-        if [ -f "$OVERLAY_DIR/vendor/etc/init/utaudio.rc" ]; then
-            cp -a "$OVERLAY_DIR/vendor/etc/init/utaudio.rc" /run/halium-vendor-init/utaudio.rc
-        fi
-        mount -o bind /run/halium-vendor-init "$ANDROID_ROOT/vendor/etc/init"
+        cp -a /android/vendor/etc/init/. /run/halium-vendor-init/
+        cp -a "${OVERLAY}/vendor/etc/init/utaudio.rc" /run/halium-vendor-init/utaudio.rc
+        chmod 0644 /run/halium-vendor-init/utaudio.rc
+        mount -o bind /run/halium-vendor-init /android/vendor/etc/init || exit 1
     fi
-
-    for rel in \
-        vendor/etc/init/hw/init.samsungexynos8890.rc \
-        vendor/etc/init/android.hardware.biometrics.fingerprint@2.1-service.samsung.rc \
-        vendor/etc/init/vendor.samsung.hardware.gnss@1.0-service.rc
-    do
-        if [ -f "$OVERLAY_DIR/$rel" ] && [ -e "$ANDROID_ROOT/$rel" ]; then
-            mount -o bind "$OVERLAY_DIR/$rel" "$ANDROID_ROOT/$rel"
-        fi
-    done
 fi
 
-# Audio HIDL compat wrapper if present
-if [ -e "$ANDROID_ROOT/system/lib64/hw/audio.hidl_compat.default.so" ] && [ -e "$ANDROID_ROOT/vendor/lib64/hw/audio.primary.default.so" ]; then
-    mount -o bind "$ANDROID_ROOT/system/lib64/hw/audio.hidl_compat.default.so" "$ANDROID_ROOT/vendor/lib64/hw/audio.primary.default.so"
+# 7. Apply /opt/halium-overlay binds onto /android
+if [ -d "$OVERLAY" ]; then
+    bind_overlay_entry "${OVERLAY}/vendor/etc/wifi" /android/vendor/etc/wifi
+    bind_overlay_entry "${OVERLAY}/vendor/bin/vndservicemanager" /android/vendor/bin/vndservicemanager
+    bind_overlay_entry "${OVERLAY}/vendor/lib64/sensors.sensorhub.so" /android/vendor/lib64/sensors.sensorhub.so
+    bind_overlay_entry "${OVERLAY}/system/etc/init/hw/init.rc" /android/system/etc/init/hw/init.rc
+    bind_overlay_entry "${OVERLAY}/system/etc/init/init.disabled.rc" /android/system/etc/init/init.disabled.rc
+    bind_overlay_entry "${OVERLAY}/system/etc/vintf/manifest.xml" /android/system/etc/vintf/manifest.xml
+    bind_overlay_entry "${OVERLAY}/vendor/etc/init/hw/init.samsungexynos8890.rc" /android/vendor/etc/init/hw/init.samsungexynos8890.rc
+    bind_overlay_entry "${OVERLAY}/vendor/etc/init/android.hardware.biometrics.fingerprint@2.1-service.samsung.rc" /android/vendor/etc/init/android.hardware.biometrics.fingerprint@2.1-service.samsung.rc
+    bind_overlay_entry "${OVERLAY}/vendor/etc/init/vendor.samsung.hardware.gnss@1.0-service.rc" /android/vendor/etc/init/vendor.samsung.hardware.gnss@1.0-service.rc
 fi
 
-# Mask conflicting Android USB / Wi-Fi / BT / LiveDisplay .rc services
-for rc_rel in \
-    vendor/etc/init/hw/init.samsungexynos8890.usb.rc \
-    vendor/etc/init/android.hardware.wifi@1.0-service.rc \
-    vendor/etc/init/android.hardware.wifi.supplicant-service.rc \
-    vendor/etc/init/hostapd.android.rc \
-    vendor/etc/init/android.hardware.bluetooth@1.0-service.rc \
-    vendor/etc/init/vendor.lineage.livedisplay@2.1-service.universal8890.rc
-do
-    if [ -e "$ANDROID_ROOT/$rc_rel" ]; then
-        mount -o bind /dev/null "$ANDROID_ROOT/$rc_rel"
+# 8. Audio HIDL compat wrapper (guarded)
+if [ -e /android/system/lib64/hw/audio.hidl_compat.default.so ] && [ -e /android/vendor/lib64/hw/audio.primary.default.so ]; then
+    if ! mountpoint -q -- /android/vendor/lib64/hw/audio.primary.default.so; then
+        mount -o bind /android/system/lib64/hw/audio.hidl_compat.default.so /android/vendor/lib64/hw/audio.primary.default.so || true
+    fi
+fi
+if [ -e /android/system/lib/hw/audio.hidl_compat.default.so ] && [ -e /android/vendor/lib/hw/audio.primary.default.so ]; then
+    if ! mountpoint -q -- /android/vendor/lib/hw/audio.primary.default.so; then
+        mount -o bind /android/system/lib/hw/audio.hidl_compat.default.so /android/vendor/lib/hw/audio.primary.default.so || true
+    fi
+fi
+
+# 9. Mask conflicting Android .rc services via /dev/null
+for rc in \
+    /android/vendor/etc/init/hw/init.samsungexynos8890.usb.rc \
+    /android/vendor/etc/init/android.hardware.wifi@1.0-service.rc \
+    /android/vendor/etc/init/android.hardware.wifi.supplicant-service.rc \
+    /android/vendor/etc/init/hostapd.android.rc \
+    /android/vendor/etc/init/android.hardware.bluetooth@1.0-service.rc \
+    /android/vendor/etc/init/vendor.lineage.livedisplay@2.1-service.universal8890.rc; do
+    if [ -e "$rc" ] && ! mountpoint -q -- "$rc"; then
+        mount -o bind /dev/null "$rc" || true
     fi
 done
 
-# Hide secondary fuelgauge/wireless charger sysfs nodes if exposed
-for ps in max77854-fuelgauge p9220-charger; do
-    if [ -d "/sys/class/power_supply/$ps" ] && ! mountpoint -q "/sys/class/power_supply/$ps"; then
-        mount -t tmpfs -o ro,mode=0000 tmpfs "/sys/class/power_supply/$ps" || true
+# 10. Hide secondary battery sysfs nodes if present
+for ps in /sys/class/power_supply/max77854-fuelgauge /sys/class/power_supply/p9220-charger; do
+    if [ -d "$ps" ] && ! mountpoint -q -- "$ps"; then
+        mount -t tmpfs -o ro,size=4k tmpfs "$ps" || true
     fi
 done
 
-if ! mountpoint -q "$LXC_ROOTFS"; then
-    mount --rbind "$ANDROID_ROOT" "$LXC_ROOTFS"
+# 11. Expose unified /android tree to LXC rootfs via --rbind
+if [ -n "$BIND_MOUNT_PATH" ] && ! mountpoint -q -- "$BIND_MOUNT_PATH"; then
+    mkdir -p "$BIND_MOUNT_PATH"
+    mount --rbind /android "$BIND_MOUNT_PATH" || exit 1
 fi
+
+exit 0
 MOUNT_EOF
 chmod 0755 /usr/sbin/mount-android.sh
+ln -sf /usr/sbin/mount-android.sh /usr/lib/lxc-android/mount-android
 
-if [ -e /usr/lib/lxc-android/mount-android ] && ! grep -q 'mount-android.sh' /usr/lib/lxc-android/mount-android 2>/dev/null; then
-    ln -sf /usr/sbin/mount-android.sh /usr/lib/lxc-android/mount-android
-fi
+cat > /etc/systemd/system/android-mount.service <<'EOF'
+[Unit]
+Description=Mount Android Halium-11 container partitions
+After=local-fs.target
+Before=lxc@android.service multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/lxc-android/mount-android
+
+[Install]
+WantedBy=multi-user.target
+EOF
+chmod 0644 /etc/systemd/system/android-mount.service
 
 # LXC Android container config & hooks (native aarch64 personality, no /mnt entry, 3.18 /dev/binder)
 cat > /var/lib/lxc/android/config <<'EOF'
