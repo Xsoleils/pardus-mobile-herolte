@@ -1,28 +1,50 @@
 #!/usr/bin/env python3
 """
 Pardus Mobile Shell — Clean Modern Wayland Smartphone UI for Pardus 23 (yirmiuc)
-Full-bleed wallpaper, borderless icons, frosted glass dock, clean top & nav bars.
+Full-bleed adaptive wallpaper, borderless icons, frosted glass dock, click-through
+Wayland Night Light overlay, rotation support, and D-Bus status updates.
 """
+import logging
 import os
 import signal
 import subprocess
 import time
+
+import cairo
 import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GtkLayerShell", "0.1")
-from gi.repository import Gtk, Gdk, GLib, GtkLayerShell, GdkPixbuf, Gio
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, GtkLayerShell
 
 os.environ.setdefault("GDK_BACKEND", "wayland")
 
+logging.basicConfig(level=logging.INFO, format="pardus-shell: %(levelname)s: %(message)s")
+LOG = logging.getLogger("pardus-shell")
+
 TURKISH_DAYS = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
-TURKISH_MONTHS = ["", "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
-                  "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
+TURKISH_MONTHS = [
+    "",
+    "Ocak",
+    "Şubat",
+    "Mart",
+    "Nisan",
+    "Mayıs",
+    "Haziran",
+    "Temmuz",
+    "Ağustos",
+    "Eylül",
+    "Ekim",
+    "Kasım",
+    "Aralık",
+]
 
 WALLPAPER_PATH = "/usr/share/backgrounds/pardus23-0_sky-island-dark.svg"
 if not os.path.exists(WALLPAPER_PATH):
     WALLPAPER_PATH = "/usr/share/backgrounds/pardus23-0_default-dark.svg"
+
+BACKLIGHT_DIR = "/sys/class/backlight/panel"
 
 DOCK_APPS = [
     ("Telefon", "org.gnome.Calls.desktop", "call-start"),
@@ -138,6 +160,15 @@ window {
     color: #FFFFFF;
     font-size: 12px;
 }
+.quick-btn-active {
+    background-color: rgba(255, 160, 64, 0.38);
+    border: 1px solid rgba(255, 180, 96, 0.75);
+    border-radius: 14px;
+    padding: 10px 6px;
+    color: #FFFFFF;
+    font-size: 12px;
+    font-weight: 600;
+}
 .recent-row {
     background-color: rgba(255, 255, 255, 0.08);
     border-radius: 16px;
@@ -162,13 +193,20 @@ class PardusMobileShell:
         self.recents_visible = False
         self.quick_visible = False
         self.lock_visible = False
+        self.night_active = False
+        self._updating_brightness = False
+        self._nm_props = None
+        self._sys_bus = None
+        self._screen_size = (480, 853)
 
         provider = Gtk.CssProvider()
         provider.load_from_data(CSS)
+        screen = Gdk.Screen.get_default()
         Gtk.StyleContext.add_provider_for_screen(
-            Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
 
+        self._screen_size = self._get_monitor_size()
         self.build_bg_window()
         self.build_top_bar()
         self.build_nav_bar()
@@ -176,6 +214,14 @@ class PardusMobileShell:
         self.build_recents_window()
         self.build_quick_window()
         self.build_lock_window()
+        self.build_night_light_window()
+
+        if screen is not None:
+            screen.connect("size-changed", self._on_screen_resized)
+        display = Gdk.Display.get_default()
+        if display is not None:
+            display.connect("monitor-added", self._on_screen_resized)
+            display.connect("monitor-removed", self._on_screen_resized)
 
         self.bg_win.show_all()
         self.home_win.show_all()
@@ -183,10 +229,89 @@ class PardusMobileShell:
         self.nav_win.show_all()
         self.flow.grab_focus()
 
-        GLib.timeout_add_seconds(2, self.update_status)
+        GLib.timeout_add_seconds(5, self.update_status)
         self.update_status()
+        self._register_dbus()
 
-    def _init_layer(self, win, layer, anchors, exclusive=0, keyboard=GtkLayerShell.KeyboardMode.NONE, ns="pardus-shell"):
+    def _register_dbus(self):
+        xml = """
+        <node>
+          <interface name="tr.org.pardus.MobileShell">
+            <method name="ToggleNightLight">
+              <arg type="b" name="active" direction="out"/>
+            </method>
+            <method name="SetNightLight">
+              <arg type="b" name="enabled" direction="in"/>
+              <arg type="b" name="active" direction="out"/>
+            </method>
+            <method name="ToggleQuick"/>
+            <method name="GetState">
+              <arg type="a{sv}" name="state" direction="out"/>
+            </method>
+          </interface>
+        </node>
+        """
+        try:
+            node = Gio.DBusNodeInfo.new_for_xml(xml)
+            iface = node.interfaces[0]
+
+            def on_bus_acquired(conn, _name):
+                conn.register_object(
+                    "/tr/org/pardus/MobileShell",
+                    iface,
+                    self._on_dbus_method,
+                    None,
+                    None,
+                )
+
+            Gio.bus_own_name(
+                Gio.BusType.SESSION,
+                "tr.org.pardus.MobileShell",
+                Gio.BusNameOwnerFlags.REPLACE,
+                on_bus_acquired,
+                None,
+                None,
+            )
+        except GLib.Error as exc:
+            LOG.warning("D-Bus registration failed: %s", exc)
+
+    def _on_dbus_method(self, _conn, _sender, _path, _iface, method, params, invocation):
+        if method == "ToggleNightLight":
+            self.toggle_night_light()
+            invocation.return_value(GLib.Variant("(b)", (self.night_active,)))
+        elif method == "SetNightLight":
+            enabled = bool(params.unpack()[0])
+            if enabled != self.night_active:
+                self.toggle_night_light()
+            invocation.return_value(GLib.Variant("(b)", (self.night_active,)))
+        elif method == "ToggleQuick":
+            self.toggle_quick()
+            invocation.return_value(None)
+        elif method == "GetState":
+            state = {
+                "night_light": GLib.Variant("b", self.night_active),
+                "quick_visible": GLib.Variant("b", self.quick_visible),
+                "home_visible": GLib.Variant("b", self.home_visible),
+                "lock_visible": GLib.Variant("b", self.lock_visible),
+                "screen_width": GLib.Variant("i", self._screen_size[0]),
+                "screen_height": GLib.Variant("i", self._screen_size[1]),
+                "brightness_pct": GLib.Variant("i", self._read_brightness_pct()),
+            }
+            invocation.return_value(GLib.Variant("(a{sv})", (state,)))
+        else:
+            invocation.return_dbus_error(
+                "org.freedesktop.DBus.Error.UnknownMethod", f"Unknown method {method}"
+            )
+
+    def _init_layer(
+        self,
+        win,
+        layer,
+        anchors,
+        exclusive=0,
+        keyboard=GtkLayerShell.KeyboardMode.NONE,
+        ns="pardus-shell",
+    ):
         GtkLayerShell.init_for_window(win)
         GtkLayerShell.set_namespace(win, ns)
         GtkLayerShell.set_layer(win, layer)
@@ -198,41 +323,95 @@ class PardusMobileShell:
             GtkLayerShell.set_exclusive_zone(win, -1)
         GtkLayerShell.set_keyboard_mode(win, keyboard)
 
-    def _make_wallpaper(self, w=480, h=854):
+    def _get_monitor_size(self):
+        try:
+            display = Gdk.Display.get_default()
+            if display is not None:
+                mon = display.get_primary_monitor() or display.get_monitor(0)
+                if mon is not None:
+                    geo = mon.get_geometry()
+                    if geo.width > 0 and geo.height > 0:
+                        return geo.width, geo.height
+        except (GLib.Error, AttributeError) as exc:
+            LOG.debug("Monitor geometry lookup failed: %s", exc)
+        return 480, 853
+
+    def _make_wallpaper(self, w, h):
+        w = max(100, int(w))
+        h = max(100, int(h))
         try:
             pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(WALLPAPER_PATH, -1, h, True)
-            if pb.get_width() > w:
+            if pb.get_width() >= w:
                 x = (pb.get_width() - w) // 2
                 pb = pb.new_subpixbuf(x, 0, w, h)
             else:
-                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(WALLPAPER_PATH, w, h, False)
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(WALLPAPER_PATH, w, -1, True)
+                if pb.get_height() >= h:
+                    y = (pb.get_height() - h) // 2
+                    pb = pb.new_subpixbuf(0, y, w, h)
+                else:
+                    pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(WALLPAPER_PATH, w, h, False)
             return Gtk.Image.new_from_pixbuf(pb)
-        except Exception:
+        except (GLib.Error, OSError, ValueError) as exc:
+            LOG.warning("Wallpaper load failed: %s", exc)
             return Gtk.Box()
+
+    def _set_slot_wallpaper(self, slot, w, h):
+        for child in slot.get_children():
+            slot.remove(child)
+        img = self._make_wallpaper(w, h)
+        slot.pack_start(img, True, True, 0)
+        slot.show_all()
+
+    def _on_screen_resized(self, *_args):
+        w, h = self._get_monitor_size()
+        if (w, h) == self._screen_size:
+            return
+        self._screen_size = (w, h)
+        self._set_slot_wallpaper(self.bg_slot, w, h)
+        self._set_slot_wallpaper(self.home_bg_slot, w, max(100, h - 70))
+        self._set_slot_wallpaper(self.lock_bg_slot, w, h)
+        cols = 6 if w > h else 4
+        self.flow.set_max_children_per_line(cols)
+        self.flow.set_min_children_per_line(cols)
 
     def build_bg_window(self):
         self.bg_win = Gtk.Window()
         self.bg_win.set_decorated(False)
-        self._init_layer(self.bg_win, GtkLayerShell.Layer.BACKGROUND, {
-            GtkLayerShell.Edge.TOP: True,
-            GtkLayerShell.Edge.BOTTOM: True,
-            GtkLayerShell.Edge.LEFT: True,
-            GtkLayerShell.Edge.RIGHT: True,
-        }, exclusive=-1, ns="pardus-bg")
-        self.bg_win.add(self._make_wallpaper(480, 854))
+        self._init_layer(
+            self.bg_win,
+            GtkLayerShell.Layer.BACKGROUND,
+            {
+                GtkLayerShell.Edge.TOP: True,
+                GtkLayerShell.Edge.BOTTOM: True,
+                GtkLayerShell.Edge.LEFT: True,
+                GtkLayerShell.Edge.RIGHT: True,
+            },
+            exclusive=-1,
+            ns="pardus-bg",
+        )
+        self.bg_slot = Gtk.Box()
+        self._set_slot_wallpaper(self.bg_slot, *self._screen_size)
+        self.bg_win.add(self.bg_slot)
 
     def build_top_bar(self):
         self.top_win = Gtk.Window()
         self.top_win.set_decorated(False)
         self.top_win.set_size_request(-1, 28)
-        self._init_layer(self.top_win, GtkLayerShell.Layer.OVERLAY, {
-            GtkLayerShell.Edge.TOP: True,
-            GtkLayerShell.Edge.LEFT: True,
-            GtkLayerShell.Edge.RIGHT: True,
-        }, exclusive=28, ns="pardus-topbar")
+        self._init_layer(
+            self.top_win,
+            GtkLayerShell.Layer.OVERLAY,
+            {
+                GtkLayerShell.Edge.TOP: True,
+                GtkLayerShell.Edge.LEFT: True,
+                GtkLayerShell.Edge.RIGHT: True,
+            },
+            exclusive=28,
+            ns="pardus-topbar",
+        )
 
         eb = Gtk.EventBox()
-        eb.connect("button-press-event", lambda w, e: self.toggle_quick())
+        eb.connect("button-press-event", lambda _w, _e: self.toggle_quick())
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         box.get_style_context().add_class("top-bar")
 
@@ -255,11 +434,17 @@ class PardusMobileShell:
         self.nav_win = Gtk.Window()
         self.nav_win.set_decorated(False)
         self.nav_win.set_size_request(-1, 42)
-        self._init_layer(self.nav_win, GtkLayerShell.Layer.OVERLAY, {
-            GtkLayerShell.Edge.BOTTOM: True,
-            GtkLayerShell.Edge.LEFT: True,
-            GtkLayerShell.Edge.RIGHT: True,
-        }, exclusive=42, ns="pardus-navbar")
+        self._init_layer(
+            self.nav_win,
+            GtkLayerShell.Layer.OVERLAY,
+            {
+                GtkLayerShell.Edge.BOTTOM: True,
+                GtkLayerShell.Edge.LEFT: True,
+                GtkLayerShell.Edge.RIGHT: True,
+            },
+            exclusive=42,
+            ns="pardus-navbar",
+        )
 
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         box.set_homogeneous(True)
@@ -274,22 +459,32 @@ class PardusMobileShell:
             btn = Gtk.Button()
             btn.get_style_context().add_class("nav-btn")
             btn.add(Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU))
-            btn.connect("clicked", lambda b, fn=cb: fn())
+            btn.connect("clicked", lambda _b, fn=cb: fn())
             box.pack_start(btn, True, True, 0)
         self.nav_win.add(box)
 
     def build_home_window(self):
         self.home_win = Gtk.Window()
         self.home_win.set_decorated(False)
-        self._init_layer(self.home_win, GtkLayerShell.Layer.TOP, {
-            GtkLayerShell.Edge.TOP: True,
-            GtkLayerShell.Edge.BOTTOM: True,
-            GtkLayerShell.Edge.LEFT: True,
-            GtkLayerShell.Edge.RIGHT: True,
-        }, exclusive=0, keyboard=GtkLayerShell.KeyboardMode.ON_DEMAND, ns="pardus-home")
+        self._init_layer(
+            self.home_win,
+            GtkLayerShell.Layer.TOP,
+            {
+                GtkLayerShell.Edge.TOP: True,
+                GtkLayerShell.Edge.BOTTOM: True,
+                GtkLayerShell.Edge.LEFT: True,
+                GtkLayerShell.Edge.RIGHT: True,
+            },
+            exclusive=0,
+            keyboard=GtkLayerShell.KeyboardMode.ON_DEMAND,
+            ns="pardus-home",
+        )
 
         overlay = Gtk.Overlay()
-        overlay.add(self._make_wallpaper(480, 784))
+        w, h = self._screen_size
+        self.home_bg_slot = Gtk.Box()
+        self._set_slot_wallpaper(self.home_bg_slot, w, max(100, h - 70))
+        overlay.add(self.home_bg_slot)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         root.set_margin_top(14)
@@ -297,7 +492,6 @@ class PardusMobileShell:
         root.set_margin_start(14)
         root.set_margin_end(14)
 
-        # Minimalist Hero Clock + Date
         hdr = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         self.lbl_home_time = Gtk.Label(label="23:30")
         self.lbl_home_time.get_style_context().add_class("clock-hero")
@@ -307,22 +501,23 @@ class PardusMobileShell:
         hdr.pack_start(self.lbl_home_date, False, False, 0)
         root.pack_start(hdr, False, False, 6)
 
-        # Subtle Search Pill
         self.search_entry = Gtk.Entry()
         self.search_entry.set_placeholder_text("Uygulama ara...")
-        self.search_entry.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, "system-search-symbolic")
+        self.search_entry.set_icon_from_icon_name(
+            Gtk.EntryIconPosition.PRIMARY, "system-search-symbolic"
+        )
         self.search_entry.get_style_context().add_class("search-pill")
         self.search_entry.connect("changed", self.on_search_changed)
         root.pack_start(self.search_entry, False, False, 4)
 
-        # Borderless 4x4 App Grid floating directly on wallpaper
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroll.set_vexpand(True)
+        cols = 6 if w > h else 4
         self.flow = Gtk.FlowBox()
         self.flow.set_valign(Gtk.Align.START)
-        self.flow.set_max_children_per_line(4)
-        self.flow.set_min_children_per_line(4)
+        self.flow.set_max_children_per_line(cols)
+        self.flow.set_min_children_per_line(cols)
         self.flow.set_homogeneous(True)
         self.flow.set_row_spacing(12)
         self.flow.set_column_spacing(8)
@@ -337,7 +532,6 @@ class PardusMobileShell:
         scroll.add(self.flow)
         root.pack_start(scroll, True, True, 0)
 
-        # Frosted Glass Bottom Dock
         dock = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         dock.set_homogeneous(True)
         dock.get_style_context().add_class("glass-dock")
@@ -359,8 +553,8 @@ class PardusMobileShell:
             gicon = app_info.get_icon() if app_info else None
             if gicon:
                 img = Gtk.Image.new_from_gicon(gicon, Gtk.IconSize.DIALOG)
-        except Exception:
-            pass
+        except (GLib.Error, TypeError, ValueError) as exc:
+            LOG.debug("Icon lookup failed for %s: %s", desktop_id, exc)
         if img is None:
             img = Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.DIALOG)
         img.set_pixel_size(icon_size)
@@ -372,18 +566,26 @@ class PardusMobileShell:
             lbl.set_max_width_chars(10)
             vbox.pack_start(lbl, False, False, 0)
         btn.add(vbox)
-        btn.connect("clicked", lambda b, d=desktop_id, t=title, i=icon_name: self.launch_app(d, t, i))
+        btn.connect(
+            "clicked", lambda _b, d=desktop_id, t=title, i=icon_name: self.launch_app(d, t, i)
+        )
         return btn
 
     def build_recents_window(self):
         self.recents_win = Gtk.Window()
         self.recents_win.set_decorated(False)
-        self._init_layer(self.recents_win, GtkLayerShell.Layer.TOP, {
-            GtkLayerShell.Edge.TOP: True,
-            GtkLayerShell.Edge.BOTTOM: True,
-            GtkLayerShell.Edge.LEFT: True,
-            GtkLayerShell.Edge.RIGHT: True,
-        }, exclusive=0, ns="pardus-recents")
+        self._init_layer(
+            self.recents_win,
+            GtkLayerShell.Layer.TOP,
+            {
+                GtkLayerShell.Edge.TOP: True,
+                GtkLayerShell.Edge.BOTTOM: True,
+                GtkLayerShell.Edge.LEFT: True,
+                GtkLayerShell.Edge.RIGHT: True,
+            },
+            exclusive=0,
+            ns="pardus-recents",
+        )
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         outer.get_style_context().add_class("sheet-bg")
@@ -395,7 +597,7 @@ class PardusMobileShell:
         lbl.get_style_context().add_class("date-hero")
         btn_clear = Gtk.Button(label="Tümünü Kapat")
         btn_clear.get_style_context().add_class("quick-btn")
-        btn_clear.connect("clicked", lambda b: self.close_all_apps())
+        btn_clear.connect("clicked", lambda _b: self.close_all_apps())
         hdr.pack_start(lbl, True, True, 0)
         hdr.pack_end(btn_clear, False, False, 0)
         outer.pack_start(hdr, False, False, 0)
@@ -407,57 +609,119 @@ class PardusMobileShell:
         outer.pack_start(scroll, True, True, 0)
         self.recents_win.add(outer)
 
+    def _read_brightness_pct(self):
+        try:
+            with open(os.path.join(BACKLIGHT_DIR, "brightness"), encoding="utf-8") as f:
+                cur = int(f.read().strip())
+            with open(os.path.join(BACKLIGHT_DIR, "max_brightness"), encoding="utf-8") as f:
+                mx = int(f.read().strip())
+            if mx > 0:
+                return max(10, min(100, round(cur * 100 / mx)))
+        except (OSError, ValueError) as exc:
+            LOG.debug("Backlight read failed: %s", exc)
+        return 60
+
+    def _on_brightness_changed(self, scale):
+        if self._updating_brightness:
+            return
+        try:
+            subprocess.Popen(
+                ["brightnessctl", "set", f"{int(scale.get_value())}%"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            LOG.warning("brightnessctl launch failed: %s", exc)
+
     def build_quick_window(self):
         self.quick_win = Gtk.Window()
         self.quick_win.set_decorated(False)
-        self._init_layer(self.quick_win, GtkLayerShell.Layer.OVERLAY, {
-            GtkLayerShell.Edge.TOP: True,
-            GtkLayerShell.Edge.LEFT: True,
-            GtkLayerShell.Edge.RIGHT: True,
-        }, ns="pardus-quick")
+        self._init_layer(
+            self.quick_win,
+            GtkLayerShell.Layer.OVERLAY,
+            {
+                GtkLayerShell.Edge.TOP: True,
+                GtkLayerShell.Edge.LEFT: True,
+                GtkLayerShell.Edge.RIGHT: True,
+            },
+            ns="pardus-quick",
+        )
         GtkLayerShell.set_margin(self.quick_win, GtkLayerShell.Edge.TOP, 34)
         GtkLayerShell.set_margin(self.quick_win, GtkLayerShell.Edge.LEFT, 12)
         GtkLayerShell.set_margin(self.quick_win, GtkLayerShell.Edge.RIGHT, 12)
 
-        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         panel.get_style_context().add_class("quick-card")
 
         hbox_br = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         hbox_br.pack_start(Gtk.Label(label="Parlaklık"), False, False, 0)
-        adj = Gtk.Adjustment(value=60, lower=10, upper=100, step_increment=5)
-        scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=adj)
-        scale.set_draw_value(False)
-        scale.connect("value-changed", lambda s: subprocess.Popen(["brightnessctl", "set", f"{int(s.get_value())}%"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-        hbox_br.pack_start(scale, True, True, 0)
+        self.brightness_adj = Gtk.Adjustment(
+            value=self._read_brightness_pct(), lower=10, upper=100, step_increment=5
+        )
+        self.brightness_scale = Gtk.Scale(
+            orientation=Gtk.Orientation.HORIZONTAL, adjustment=self.brightness_adj
+        )
+        self.brightness_scale.set_draw_value(False)
+        self.brightness_scale.connect("value-changed", self._on_brightness_changed)
+        hbox_br.pack_start(self.brightness_scale, True, True, 0)
         panel.pack_start(hbox_br, False, False, 0)
 
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        row.set_homogeneous(True)
+        row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row1.set_homogeneous(True)
         for txt, cmd in [
             ("Kilitle", self.show_lock),
             ("Ekran G.", self.take_screenshot),
+        ]:
+            b = Gtk.Button(label=txt)
+            b.get_style_context().add_class("quick-btn")
+            b.connect("clicked", lambda _w, fn=cmd: fn())
+            row1.pack_start(b, True, True, 0)
+
+        self.btn_night = Gtk.Button(label="Gece Işığı")
+        self.btn_night.get_style_context().add_class("quick-btn")
+        self.btn_night.connect("clicked", lambda _w: self.toggle_night_light())
+        row1.pack_start(self.btn_night, True, True, 0)
+        panel.pack_start(row1, False, False, 0)
+
+        row2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row2.set_homogeneous(True)
+        self.btn_rotate = Gtk.Button(label="Döndür")
+        self.btn_rotate.get_style_context().add_class("quick-btn")
+        self.btn_rotate.connect("clicked", lambda _w: self.toggle_rotation())
+        row2.pack_start(self.btn_rotate, True, True, 0)
+
+        for txt, cmd in [
             ("Yeniden Başlat", lambda: subprocess.Popen(["systemctl", "reboot"])),
             ("Kapat", lambda: subprocess.Popen(["systemctl", "poweroff"])),
         ]:
             b = Gtk.Button(label=txt)
             b.get_style_context().add_class("quick-btn")
-            b.connect("clicked", lambda w, fn=cmd: fn())
-            row.pack_start(b, True, True, 0)
-        panel.pack_start(row, False, False, 0)
+            b.connect("clicked", lambda _w, fn=cmd: fn())
+            row2.pack_start(b, True, True, 0)
+        panel.pack_start(row2, False, False, 0)
         self.quick_win.add(panel)
 
     def build_lock_window(self):
         self.lock_win = Gtk.Window()
         self.lock_win.set_decorated(False)
-        self._init_layer(self.lock_win, GtkLayerShell.Layer.OVERLAY, {
-            GtkLayerShell.Edge.TOP: True,
-            GtkLayerShell.Edge.BOTTOM: True,
-            GtkLayerShell.Edge.LEFT: True,
-            GtkLayerShell.Edge.RIGHT: True,
-        }, exclusive=-1, keyboard=GtkLayerShell.KeyboardMode.ON_DEMAND, ns="pardus-lock")
+        self._init_layer(
+            self.lock_win,
+            GtkLayerShell.Layer.OVERLAY,
+            {
+                GtkLayerShell.Edge.TOP: True,
+                GtkLayerShell.Edge.BOTTOM: True,
+                GtkLayerShell.Edge.LEFT: True,
+                GtkLayerShell.Edge.RIGHT: True,
+            },
+            exclusive=-1,
+            keyboard=GtkLayerShell.KeyboardMode.ON_DEMAND,
+            ns="pardus-lock",
+        )
 
         overlay = Gtk.Overlay()
-        overlay.add(self._make_wallpaper(480, 854))
+        self.lock_bg_slot = Gtk.Box()
+        self._set_slot_wallpaper(self.lock_bg_slot, *self._screen_size)
+        overlay.add(self.lock_bg_slot)
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_border_width(24)
@@ -480,11 +744,90 @@ class PardusMobileShell:
         btn_unlock = Gtk.Button(label="Kilidi Aç")
         btn_unlock.get_style_context().add_class("unlock-pill")
         btn_unlock.set_halign(Gtk.Align.CENTER)
-        btn_unlock.connect("clicked", lambda b: self.hide_lock())
+        btn_unlock.connect("clicked", lambda _b: self.hide_lock())
         box.pack_end(btn_unlock, False, False, 32)
 
         overlay.add_overlay(box)
         self.lock_win.add(overlay)
+
+    def _clear_input_region(self, win, *_args):
+        empty = cairo.Region()
+        win.input_shape_combine_region(empty)
+        gdk_win = win.get_window()
+        if gdk_win is not None:
+            gdk_win.input_shape_combine_region(empty, 0, 0)
+
+    def _draw_night_tint(self, _win, cr):
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(1.0, 0.50, 0.08, 0.24)
+        cr.paint()
+        return False
+
+    def build_night_light_window(self):
+        self.night_win = Gtk.Window()
+        self.night_win.set_decorated(False)
+        self.night_win.set_app_paintable(True)
+        self.night_win.set_accept_focus(False)
+        screen = self.night_win.get_screen()
+        if screen is not None:
+            rgba = screen.get_rgba_visual()
+            if rgba is not None:
+                self.night_win.set_visual(rgba)
+        self._init_layer(
+            self.night_win,
+            GtkLayerShell.Layer.OVERLAY,
+            {
+                GtkLayerShell.Edge.TOP: True,
+                GtkLayerShell.Edge.BOTTOM: True,
+                GtkLayerShell.Edge.LEFT: True,
+                GtkLayerShell.Edge.RIGHT: True,
+            },
+            exclusive=-1,
+            keyboard=GtkLayerShell.KeyboardMode.NONE,
+            ns="pardus-night-light",
+        )
+        self.night_win.connect("draw", self._draw_night_tint)
+        self.night_win.connect("realize", self._clear_input_region)
+        self.night_win.connect("size-allocate", self._clear_input_region)
+
+    def toggle_night_light(self):
+        self.night_active = not self.night_active
+        ctx = self.btn_night.get_style_context()
+        if self.night_active:
+            self.night_win.show_all()
+            self._clear_input_region(self.night_win)
+            ctx.remove_class("quick-btn")
+            ctx.add_class("quick-btn-active")
+            self.btn_night.set_label("Gece Işığı: Açık")
+        else:
+            self.night_win.hide()
+            ctx.remove_class("quick-btn-active")
+            ctx.add_class("quick-btn")
+            self.btn_night.set_label("Gece Işığı")
+
+    def toggle_rotation(self):
+        self.quick_win.hide()
+        self.quick_visible = False
+        try:
+            out = subprocess.check_output(["wlr-randr"], timeout=2).decode(errors="replace")
+            output_name = "HWCOMPOSER-2"
+            transform = "normal"
+            for line in out.splitlines():
+                if line and not line.startswith(" "):
+                    output_name = line.split()[0]
+                elif "Transform:" in line:
+                    transform = line.split(":", 1)[1].strip()
+            new_t = "normal" if transform != "normal" else "90"
+            subprocess.run(
+                ["wlr-randr", "--output", output_name, "--transform", new_t],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            )
+            self.btn_rotate.set_label("Döndür (Yatay)" if new_t != "normal" else "Döndür")
+        except (OSError, subprocess.SubprocessError) as exc:
+            LOG.warning("Output rotation failed: %s", exc)
 
     def _app_match_pattern(self, desktop_id, cmd):
         special = {
@@ -519,11 +862,15 @@ class PardusMobileShell:
         pat = info.get("pattern")
         if pat:
             try:
-                res = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", pat],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                res = subprocess.run(
+                    ["pgrep", "-u", str(os.getuid()), "-f", pat],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
                 return res.returncode == 0
-            except Exception:
-                pass
+            except OSError as exc:
+                LOG.debug("pgrep check failed for %s: %s", pat, exc)
         return False
 
     def _kill_app_info(self, info):
@@ -531,28 +878,44 @@ class PardusMobileShell:
         if proc is not None and proc.poll() is None:
             try:
                 os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-            except Exception:
+            except OSError:
                 try:
                     proc.terminate()
-                except Exception:
-                    pass
+                except OSError as exc:
+                    LOG.debug("SIGTERM failed: %s", exc)
         pat = info.get("pattern")
         if pat:
-            subprocess.run(["pkill", "-TERM", "-u", str(os.getuid()), "-f", pat],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(
+                ["pkill", "-TERM", "-u", str(os.getuid()), "-f", pat],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
         def _force_kill():
             if proc is not None and proc.poll() is None:
                 try:
                     os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                except Exception:
-                    pass
+                except OSError as exc:
+                    LOG.debug("SIGKILL failed: %s", exc)
             if pat:
-                subprocess.run(["pkill", "-KILL", "-u", str(os.getuid()), "-f", pat],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(
+                    ["pkill", "-KILL", "-u", str(os.getuid()), "-f", pat],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
             return False
+
         GLib.timeout_add(350, _force_kill)
 
     def launch_app(self, desktop_id, title, icon_name):
+        if desktop_id == "tr.org.pardus.night-light.desktop":
+            self.toggle_night_light()
+            self.quick_win.hide()
+            self.quick_visible = False
+            return
+
         dead = [k for k, v in self.running_apps.items() if not self._is_app_alive(v)]
         for k in dead:
             del self.running_apps[k]
@@ -563,23 +926,32 @@ class PardusMobileShell:
             app_info = Gio.DesktopAppInfo.new(desktop_id)
             if app_info:
                 raw = app_info.get_commandline() or ""
-                parts = [p for p in GLib.shell_parse_argv(raw)[1] if p not in ("%U", "%u", "%F", "%f", "%i", "%c", "%k")]
+                parts = [
+                    p
+                    for p in GLib.shell_parse_argv(raw)[1]
+                    if p not in ("%U", "%u", "%F", "%f", "%i", "%c", "%k")
+                ]
                 if parts:
                     cmd = parts
-        except Exception:
-            pass
+        except (GLib.Error, TypeError, ValueError) as exc:
+            LOG.debug("Desktop entry parse failed for %s: %s", desktop_id, exc)
         pat = self._app_match_pattern(desktop_id, cmd)
+        launch_cmd = cmd if cmd else ["gtk-launch", desktop_id]
+        proc = subprocess.Popen(
+            launch_cmd,
+            env=app_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
         if desktop_id not in self.running_apps:
-            if cmd:
-                proc = subprocess.Popen(cmd, env=app_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            else:
-                proc = subprocess.Popen(["gtk-launch", desktop_id], env=app_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            self.running_apps[desktop_id] = {"name": title, "proc": proc, "icon": icon_name, "pattern": pat, "ts": time.time()}
-        else:
-            if cmd:
-                subprocess.Popen(cmd, env=app_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            else:
-                subprocess.Popen(["gtk-launch", desktop_id], env=app_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            self.running_apps[desktop_id] = {
+                "name": title,
+                "proc": proc,
+                "icon": icon_name,
+                "pattern": pat,
+                "ts": time.time(),
+            }
         self.home_win.hide()
         self.recents_win.hide()
         self.quick_win.hide()
@@ -638,10 +1010,13 @@ class PardusMobileShell:
             lbl.set_xalign(0)
             btn_open = Gtk.Button(label="Aç")
             btn_open.get_style_context().add_class("quick-btn")
-            btn_open.connect("clicked", lambda b, d=did, t=info["name"], i=info["icon"]: self.launch_app(d, t, i))
+            btn_open.connect(
+                "clicked",
+                lambda _b, d=did, t=info["name"], i=info["icon"]: self.launch_app(d, t, i),
+            )
             btn_close = Gtk.Button(label="✕")
             btn_close.get_style_context().add_class("quick-btn")
-            btn_close.connect("clicked", lambda b, d=did: self.close_app(d))
+            btn_close.connect("clicked", lambda _b, d=did: self.close_app(d))
             card.pack_start(img, False, False, 0)
             card.pack_start(lbl, True, True, 0)
             card.pack_end(btn_close, False, False, 0)
@@ -665,34 +1040,89 @@ class PardusMobileShell:
     def on_osk(self):
         app_env = os.environ.copy()
         app_env.pop("LD_PRELOAD", None)
-        res = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "squeekboard"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        res = subprocess.run(
+            ["pgrep", "-u", str(os.getuid()), "-x", "squeekboard"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         if res.returncode != 0:
-            subprocess.Popen(["squeekboard"], env=app_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            GLib.timeout_add(400, lambda: subprocess.Popen([
-                "gdbus", "call", "--session", "--dest", "sm.puri.OSK0",
-                "--object-path", "/sm/puri/OSK0", "--method", "sm.puri.OSK0.SetVisible", "true"
-            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) and False)
+            subprocess.Popen(
+                ["squeekboard"],
+                env=app_env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            GLib.timeout_add(
+                400,
+                lambda: subprocess.Popen(
+                    [
+                        "gdbus",
+                        "call",
+                        "--session",
+                        "--dest",
+                        "sm.puri.OSK0",
+                        "--object-path",
+                        "/sm/puri/OSK0",
+                        "--method",
+                        "sm.puri.OSK0.SetVisible",
+                        "true",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                and False,
+            )
             return
         try:
-            out = subprocess.check_output([
-                "gdbus", "call", "--session", "--dest", "sm.puri.OSK0",
-                "--object-path", "/sm/puri/OSK0", "--method", "org.freedesktop.DBus.Properties.Get",
-                "sm.puri.OSK0", "Visible"
-            ], timeout=1).decode()
+            out = subprocess.check_output(
+                [
+                    "gdbus",
+                    "call",
+                    "--session",
+                    "--dest",
+                    "sm.puri.OSK0",
+                    "--object-path",
+                    "/sm/puri/OSK0",
+                    "--method",
+                    "org.freedesktop.DBus.Properties.Get",
+                    "sm.puri.OSK0",
+                    "Visible",
+                ],
+                timeout=1,
+            ).decode()
             vis = "true" if "false" in out.lower() else "false"
-        except Exception:
+        except (OSError, subprocess.SubprocessError) as exc:
+            LOG.debug("OSK visibility query failed: %s", exc)
             vis = "true"
-        subprocess.Popen([
-            "gdbus", "call", "--session", "--dest", "sm.puri.OSK0",
-            "--object-path", "/sm/puri/OSK0", "--method", "sm.puri.OSK0.SetVisible", vis
-        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(
+            [
+                "gdbus",
+                "call",
+                "--session",
+                "--dest",
+                "sm.puri.OSK0",
+                "--object-path",
+                "/sm/puri/OSK0",
+                "--method",
+                "sm.puri.OSK0.SetVisible",
+                vis,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
     def toggle_quick(self):
         if self.quick_visible:
             self.quick_win.hide()
             self.quick_visible = False
         else:
+            self._updating_brightness = True
+            try:
+                self.brightness_adj.set_value(self._read_brightness_pct())
+            finally:
+                self._updating_brightness = False
             self.quick_win.show_all()
             self.quick_visible = True
 
@@ -722,6 +1152,58 @@ class PardusMobileShell:
             else:
                 parent.hide()
 
+    def _get_wifi_ssid(self):
+        try:
+            if self._sys_bus is None:
+                self._sys_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+            if self._nm_props is None:
+                self._nm_props = Gio.DBusProxy.new_sync(
+                    self._sys_bus,
+                    Gio.DBusProxyFlags.NONE,
+                    None,
+                    "org.freedesktop.NetworkManager",
+                    "/org/freedesktop/NetworkManager",
+                    "org.freedesktop.DBus.Properties",
+                    None,
+                )
+            conns = self._nm_props.call_sync(
+                "Get",
+                GLib.Variant("(ss)", ("org.freedesktop.NetworkManager", "ActiveConnections")),
+                Gio.DBusCallFlags.NONE,
+                1000,
+                None,
+            ).unpack()[0]
+            for path in conns:
+                p = Gio.DBusProxy.new_sync(
+                    self._sys_bus,
+                    Gio.DBusProxyFlags.NONE,
+                    None,
+                    "org.freedesktop.NetworkManager",
+                    path,
+                    "org.freedesktop.DBus.Properties",
+                    None,
+                )
+                ctype = p.call_sync(
+                    "Get",
+                    GLib.Variant("(ss)", ("org.freedesktop.NetworkManager.Connection.Active", "Type")),
+                    Gio.DBusCallFlags.NONE,
+                    1000,
+                    None,
+                ).unpack()[0]
+                if ctype == "802-11-wireless":
+                    return p.call_sync(
+                        "Get",
+                        GLib.Variant(
+                            "(ss)", ("org.freedesktop.NetworkManager.Connection.Active", "Id")
+                        ),
+                        Gio.DBusCallFlags.NONE,
+                        1000,
+                        None,
+                    ).unpack()[0]
+        except (GLib.Error, IndexError, ValueError) as exc:
+            LOG.debug("Wi-Fi D-Bus query failed: %s", exc)
+        return ""
+
     def update_status(self):
         lt = time.localtime()
         tstr = f"{lt.tm_hour:02d}:{lt.tm_min:02d}"
@@ -734,22 +1216,12 @@ class PardusMobileShell:
 
         bat = "--"
         try:
-            with open("/sys/class/power_supply/battery/capacity") as f:
+            with open("/sys/class/power_supply/battery/capacity", encoding="utf-8") as f:
                 bat = f.read().strip()
-        except Exception:
-            pass
+        except OSError as exc:
+            LOG.debug("Battery sysfs read failed: %s", exc)
         self.lbl_bat.set_text(f"{bat}%")
-
-        wifi = ""
-        try:
-            out = subprocess.check_output(["nmcli", "-t", "-f", "ACTIVE,SSID", "dev", "wifi"], timeout=1).decode()
-            for line in out.splitlines():
-                if line.startswith("evet:") or line.startswith("yes:"):
-                    wifi = line.split(":", 1)[1]
-                    break
-        except Exception:
-            pass
-        self.lbl_net.set_text(wifi)
+        self.lbl_net.set_text(self._get_wifi_ssid())
         return True
 
 
