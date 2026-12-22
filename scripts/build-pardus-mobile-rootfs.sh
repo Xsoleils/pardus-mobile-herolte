@@ -4,6 +4,8 @@
 # Target: Samsung Galaxy S7 Exynos (SM-G930F / herolte, Linux 3.18.140 Halium-11) on /dev/mmcblk0p3
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ROOTFS="${1:-/home/gemini/pardus23-mobile-build/rootfs}"
 CLEAN_BUILD="${CLEAN_BUILD:-0}"
 PARDUS_MIRROR="${PARDUS_MIRROR:-http://depo.pardus.org.tr/pardus}"
@@ -88,7 +90,8 @@ apt-get install -y --no-install-recommends \
 
 apt-get install -y --no-install-recommends \
     adaptation-hybris-api30 adaptation-hybris-phosh hybris-usb \
-    phosh phoc squeekboard gnome-calls chatty kgx nautilus
+    phosh phoc squeekboard gnome-calls chatty kgx nautilus \
+    python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 libgtk-layer-shell0
 
 # Ensure Pardus 23 Mobile os-release identity
 cat > /etc/os-release <<'OSREL'
@@ -182,6 +185,108 @@ cat > /etc/systemd/system/android-mount.service.d/10-selinux.conf <<'EOF'
 [Service]
 ExecStartPost=
 EOF
+
+# Unblock graphical.target when Android Bluetooth HAL .rc is masked to /dev/null
+mkdir -p /etc/systemd/system/bluebinder.service.d
+cat > /etc/systemd/system/bluebinder.service.d/10-herolte-boot.conf <<'EOF'
+[Unit]
+After=android-mount.service lxc@android.service
+ConditionFileNotEmpty=/android/vendor/etc/init/android.hardware.bluetooth@1.0-service.rc
+
+[Service]
+TimeoutStartSec=10
+Restart=on-failure
+RestartSec=5s
+EOF
+chmod 0755 /etc/systemd/system/bluebinder.service.d
+chmod 0644 /etc/systemd/system/bluebinder.service.d/10-herolte-boot.conf
+
+# Early framebuffer AyYildiz boot splash (guarded against post-hwcomposer sysmmu panic)
+cat > /etc/systemd/system/pardus-boot-splash.service <<'EOF'
+[Unit]
+Description=Pardus Mobile Early Framebuffer Splash (AyYildiz)
+DefaultDependencies=no
+After=local-fs.target
+Before=android-service@hwcomposer.service pardus-mobile.service display-manager.service
+ConditionPathExists=/dev/fb0
+
+[Service]
+Type=oneshot
+TimeoutStartSec=5
+ExecStart=/usr/local/bin/pardus-splash --mode fb0
+
+[Install]
+WantedBy=sysinit.target
+EOF
+chmod 0644 /etc/systemd/system/pardus-boot-splash.service
+
+# Pardus Mobile Shell session & shutdown Wayland splash
+cat > /usr/local/bin/pardus-mobile-launch <<'EOF'
+#!/bin/sh
+/usr/local/bin/pardus-splash --mode wayland --duration 1.3 --message "Pardus Mobile 23 Başlatılıyor..." >/dev/null 2>&1 &
+exec /usr/bin/pardus-mobile-shell
+EOF
+chmod 0755 /usr/local/bin/pardus-mobile-launch
+
+cat > /usr/bin/pardus-mobile-session <<'EOF'
+#!/bin/sh
+export XDG_CURRENT_DESKTOP=PardusMobile:GNOME
+export XDG_SESSION_TYPE=wayland
+export QT_QPA_PLATFORM=wayland
+export GDK_BACKEND=wayland
+export MOZ_ENABLE_WAYLAND=1
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+[ -n "$WLR_BACKENDS" ] || WLR_BACKENDS=hwcomposer,libinput
+export WLR_BACKENDS
+exec /usr/bin/phoc -X -C /etc/phosh/phoc.ini -E "env LD_PRELOAD=/usr/lib/aarch64-linux-gnu/libgtk-layer-shell.so.0 dbus-run-session -- /usr/local/bin/pardus-mobile-launch"
+EOF
+chmod 0755 /usr/bin/pardus-mobile-session
+
+cat > /etc/systemd/system/pardus-mobile.service <<'EOF'
+[Unit]
+Description=Pardus Mobile Shell (Native Wayland Smartphone UI)
+Conflicts=getty@tty1.service
+After=systemd-user-sessions.service lxc@android.service android-service@hwcomposer.service dbus.socket
+Requires=android-service@hwcomposer.service
+Wants=dbus.socket
+Before=graphical.target
+ConditionPathExists=/dev/tty0
+
+[Service]
+Environment=LANG=tr_TR.UTF-8
+Environment=WLR_BACKENDS=hwcomposer,libinput
+Environment=EGL_PLATFORM=hwcomposer
+Environment=WLR_HWC_SKIP_VERSION_CHECK=1
+ExecStart=/usr/bin/pardus-mobile-session
+TimeoutStartSec=30
+User=pardus
+PAMName=login
+WorkingDirectory=~
+Restart=always
+RestartSec=3s
+TTYPath=/dev/tty7
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty7
+UtmpMode=user
+
+[Install]
+WantedBy=graphical.target
+EOF
+chmod 0644 /etc/systemd/system/pardus-mobile.service
+
+mkdir -p /etc/systemd/system/pardus-mobile.service.d
+cat > /etc/systemd/system/pardus-mobile.service.d/20-splash-shutdown.conf <<'EOF'
+[Service]
+TimeoutStopSec=5
+ExecStop=/usr/local/bin/pardus-splash --shutdown-guard --mode wayland --duration 1.5 --message "Sistem kapatılıyor..."
+EOF
+chmod 0755 /etc/systemd/system/pardus-mobile.service.d
+chmod 0644 /etc/systemd/system/pardus-mobile.service.d/20-splash-shutdown.conf
 
 # Deterministic hwcomposer HAL service name for herolte vendor.img
 mkdir -p /etc/systemd/system/android-service@hwcomposer.service.d
@@ -528,11 +633,20 @@ fi
 LXC_PRE_EOF
 chmod 0755 /var/lib/lxc/android/pre-start.sh
 
-systemctl enable ssh NetworkManager phosh usb-tethering android-mount lxc@android || true
+systemctl disable phosh >/dev/null 2>&1 || true
+systemctl enable ssh NetworkManager pardus-mobile pardus-boot-splash usb-tethering android-mount lxc@android || true
 rm -rf /var/cache/apt/archives/*.deb /tmp/*
 CHROOT
 
-echo "=== [5/6] Provisioning optional Halium-11 vendor.img & /opt/halium-overlay ==="
+echo "=== [5/6] Installing Pardus Shell, Splash & optional vendor.img / halium-overlay ==="
+if [ -f "$SCRIPT_DIR/pardus-splash.py" ]; then
+    install -d -m 0755 "$ROOTFS/usr/local/bin"
+    install -m 0755 -o 0 -g 0 "$SCRIPT_DIR/pardus-splash.py" "$ROOTFS/usr/local/bin/pardus-splash"
+fi
+if [ -f "$REPO_ROOT/shell/pardus-mobile-shell.py" ]; then
+    install -d -m 0755 "$ROOTFS/usr/bin"
+    install -m 0755 -o 0 -g 0 "$REPO_ROOT/shell/pardus-mobile-shell.py" "$ROOTFS/usr/bin/pardus-mobile-shell"
+fi
 if [ -n "$UT_VENDOR_IMG" ]; then
     if [ -f "$UT_VENDOR_IMG" ]; then
         install -d -m 0755 "$ROOTFS/var/lib/lxc/android"
