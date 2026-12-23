@@ -29,10 +29,20 @@ pub struct SystemStatus {
     pub soc_temp_c: f32,
 }
 
+fn spawn_reaped(mut cmd: Command) {
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    if let Ok(mut child) = cmd.spawn() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
 pub fn format_turkish_date(weekday_mon0: usize, day: u32, month1: usize) -> String {
     let d = TR_DAYS.get(weekday_mon0).copied().unwrap_or("Gün");
-    let m = TR_MONTHS
-        .get(month1.saturating_sub(1))
+    let m = month1
+        .checked_sub(1)
+        .and_then(|idx| TR_MONTHS.get(idx))
         .copied()
         .unwrap_or("");
     format!("{d}, {day} {m}")
@@ -76,6 +86,17 @@ pub fn read_wifi_ssid() -> String {
     String::new()
 }
 
+pub fn read_wifi_enabled() -> bool {
+    Command::new("nmcli")
+        .args(["radio", "wifi"])
+        .output()
+        .map(|o| {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_lowercase();
+            s == "enabled" || s == "etkin"
+        })
+        .unwrap_or(true)
+}
+
 pub fn read_bt_powered() -> bool {
     Command::new("bluetoothctl")
         .arg("show")
@@ -105,11 +126,9 @@ pub fn collect_status() -> SystemStatus {
 
 pub fn set_brightness_percent(pct: u8) {
     let clamped = pct.clamp(5, 100);
-    let _ = Command::new("brightnessctl")
-        .args(["set", &format!("{clamped}%")])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let mut cmd = Command::new("brightnessctl");
+    cmd.args(["set", &format!("{clamped}%")]);
+    spawn_reaped(cmd);
 }
 
 pub fn get_brightness_percent() -> u8 {
@@ -139,7 +158,7 @@ pub fn get_brightness_percent() -> u8 {
     }
 }
 
-pub fn toggle_osk() {
+pub fn ensure_osk_running() {
     let running = Command::new("pgrep")
         .args(["-x", "squeekboard"])
         .stdout(Stdio::null())
@@ -150,11 +169,31 @@ pub fn toggle_osk() {
 
     if !running {
         let mut cmd = Command::new("squeekboard");
-        cmd.env_remove("LD_PRELOAD")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let _ = cmd.spawn();
+        cmd.env_remove("LD_PRELOAD");
+        spawn_reaped(cmd);
     }
+}
+
+pub fn set_osk_visible(visible: bool) {
+    ensure_osk_running();
+    let next = if visible { "true" } else { "false" };
+    let mut cmd = Command::new("gdbus");
+    cmd.args([
+        "call",
+        "--session",
+        "--dest",
+        "sm.puri.OSK0",
+        "--object-path",
+        "/sm/puri/OSK0",
+        "--method",
+        "sm.puri.OSK0.SetVisible",
+        next,
+    ]);
+    spawn_reaped(cmd);
+}
+
+pub fn toggle_osk() {
+    ensure_osk_running();
 
     let visible_now = Command::new("gdbus")
         .args([
@@ -177,64 +216,36 @@ pub fn toggle_osk() {
         })
         .unwrap_or(false);
 
-    let next = if visible_now { "false" } else { "true" };
-    let _ = Command::new("gdbus")
-        .args([
-            "call",
-            "--session",
-            "--dest",
-            "sm.puri.OSK0",
-            "--object-path",
-            "/sm/puri/OSK0",
-            "--method",
-            "sm.puri.OSK0.SetVisible",
-            next,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    set_osk_visible(!visible_now);
 }
 
 pub fn toggle_wifi(enable: bool) {
     let state = if enable { "on" } else { "off" };
-    let _ = Command::new("nmcli")
-        .args(["radio", "wifi", state])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let mut cmd = Command::new("nmcli");
+    cmd.args(["radio", "wifi", state]);
+    spawn_reaped(cmd);
 }
 
 pub fn toggle_bluetooth(enable: bool) {
     let state = if enable { "on" } else { "off" };
-    let _ = Command::new("bluetoothctl")
-        .args(["power", state])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let mut cmd = Command::new("bluetoothctl");
+    cmd.args(["power", state]);
+    spawn_reaped(cmd);
 }
 
 pub fn take_screenshot() {
     let ts = Local::now().timestamp();
     let home = std::env::var("HOME").unwrap_or_else(|_| "/home/pardus".into());
     let path = format!("{home}/pardus_pure_{ts}.png");
-    let _ = Command::new("grim")
-        .arg(path)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let mut cmd = Command::new("grim");
+    cmd.arg(path);
+    spawn_reaped(cmd);
 }
 
 pub fn spawn_clean(bin: &str, args: &[&str]) {
     let mut cmd = Command::new(bin);
-    cmd.args(args)
-        .env_remove("LD_PRELOAD")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Ok(mut child) = cmd.spawn() {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-    }
+    cmd.args(args).env_remove("LD_PRELOAD");
+    spawn_reaped(cmd);
 }
 
 #[cfg(test)]
