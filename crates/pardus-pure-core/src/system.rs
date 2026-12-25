@@ -1,5 +1,6 @@
 use chrono::{Datelike, Local, Timelike};
 use std::fs;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 const TR_DAYS: [&str; 7] = [
@@ -59,12 +60,40 @@ pub fn read_battery() -> (u8, bool) {
     (cap, charging)
 }
 
-pub fn read_soc_temp_c() -> f32 {
-    fs::read_to_string("/sys/class/thermal/thermal_zone0/temp")
+fn parse_temp_millic(raw: &str) -> Option<f32> {
+    raw.trim()
+        .parse::<f32>()
         .ok()
-        .and_then(|s| s.trim().parse::<f32>().ok())
         .map(|v| if v > 200.0 { v / 1000.0 } else { v })
+}
+
+pub fn read_soc_temp_from_dir(thermal_dir: &Path) -> f32 {
+    let mut max_soc: Option<f32> = None;
+    if let Ok(entries) = fs::read_dir(thermal_dir) {
+        for entry in entries.flatten() {
+            let zone_path = entry.path();
+            let zone_type = fs::read_to_string(zone_path.join("type")).unwrap_or_default();
+            if zone_type.trim().starts_with("therm_zone") {
+                if let Some(temp) = fs::read_to_string(zone_path.join("temp"))
+                    .ok()
+                    .and_then(|s| parse_temp_millic(&s))
+                {
+                    max_soc = Some(max_soc.map_or(temp, |m| m.max(temp)));
+                }
+            }
+        }
+    }
+    if let Some(temp) = max_soc {
+        return temp;
+    }
+    fs::read_to_string(thermal_dir.join("thermal_zone0/temp"))
+        .ok()
+        .and_then(|s| parse_temp_millic(&s))
         .unwrap_or(0.0)
+}
+
+pub fn read_soc_temp_c() -> f32 {
+    read_soc_temp_from_dir(Path::new("/sys/class/thermal"))
 }
 
 pub fn read_wifi_ssid() -> String {
@@ -256,5 +285,37 @@ mod tests {
     fn turkish_date_formats_properly() {
         assert_eq!(format_turkish_date(1, 22, 12), "Salı, 22 Aralık");
         assert_eq!(format_turkish_date(0, 1, 1), "Pazartesi, 1 Ocak");
+    }
+
+    #[test]
+    fn soc_temp_prefers_exynos_therm_zones_over_fuelgauge() {
+        let dir = std::env::temp_dir().join("pardus_pure_therm_exynos");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("thermal_zone0")).unwrap();
+        fs::create_dir_all(dir.join("thermal_zone1")).unwrap();
+        fs::create_dir_all(dir.join("thermal_zone2")).unwrap();
+        fs::write(dir.join("thermal_zone0/type"), "max77854-fuelgauge\n").unwrap();
+        fs::write(dir.join("thermal_zone0/temp"), "31200\n").unwrap();
+        fs::write(dir.join("thermal_zone1/type"), "therm_zone0\n").unwrap();
+        fs::write(dir.join("thermal_zone1/temp"), "39500\n").unwrap();
+        fs::write(dir.join("thermal_zone2/type"), "therm_zone1\n").unwrap();
+        fs::write(dir.join("thermal_zone2/temp"), "42100\n").unwrap();
+
+        let temp = read_soc_temp_from_dir(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert!((temp - 42.1).abs() < 0.01);
+    }
+
+    #[test]
+    fn soc_temp_falls_back_to_zone0_when_no_therm_zone() {
+        let dir = std::env::temp_dir().join("pardus_pure_therm_fallback");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("thermal_zone0")).unwrap();
+        fs::write(dir.join("thermal_zone0/type"), "acpitz\n").unwrap();
+        fs::write(dir.join("thermal_zone0/temp"), "44000\n").unwrap();
+
+        let temp = read_soc_temp_from_dir(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert!((temp - 44.0).abs() < 0.01);
     }
 }
