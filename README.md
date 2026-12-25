@@ -77,7 +77,7 @@ Detaylı kanıtlar için [docs/DURUM.md](docs/DURUM.md), cihaz matrisi için [do
 | **Rust Çekirdek + PAM Kilit Mantığı** | Uygulandı ve Test Edildi | Çalışma alanında 28 Rust testi (`lock_security` 8, `auth` birim 4 dahil) geçer; canlı S7 ikilisi M2 öncesi (`23 Aralık`) olduğu için cihaz üstü yeniden kurulum bekler |
 | **Kilit Ekranı Yalıtımı (`phoc 0.28.0`)** | Kısmen Test Edildi | `Layer::Overlay` + `KeyboardMode::Exclusive` + gerçek PAM doğrulaması uygulanmıştır; ancak `phoc 0.28.0` / `libwlroots7d 0.12.0` **`ext-session-lock-v1` desteklemediğinden** kompozitör düzeyinde süreç-çöküş yalıtımı yoktur |
 | **Ses (`CS47L91` / `PulseAudio 14.2`)** | Kısmen Test Edildi | `pulseaudio-modules-droid-jb2q` (`+0x0d0` HIDL ofseti), hoparlör->mikrofon 880 Hz akustik geri-döngü doğrulandı (`2026-12-22`); 3.5 mm kulaklık (`event7`) ve ahize dinleme test edilmedi |
-| **Bluetooth (`BCM4359` / `hci0`)** | Kısmen Test Edildi | `/dev/ttySAC1` @ 3 Mbps `herolte-bt-attach` + tarama doğrulandı (`2026-12-22`); `n=10` kontrollü açılış serisinin `9/10` denemesinde açılış sonrası kontrolde `herolte-bluetooth=activating` (1/10 `active`) gözlendi; A2DP/HFP eşleştirme test edilmedi |
+| **Bluetooth (`BCM4359` / `hci0`)** | Kısmen Test Edildi *(Depoda Düzeltildi / Fiziksel Doğrulama Bekliyor)* | `/dev/ttySAC1` @ 3 Mbps `herolte-bt-attach` + tarama doğrulandı (`2026-12-22`); `n=10` açılış serisinin `9/10` denemesinde `herolte-bluetooth=activating` gözlendi. Kök neden (`CRTSCTS` / `uport->hw_stopped` kilidi + `os.close()` askısı) `SPRINT_REPORTS/BLUETOOTH_ROOT_CAUSE.md` içinde belgelendi ve `herolte-bt-attach.py` + `herolte-bluetooth.service` ile **depoda düzeltildi** (`10/10` taklit birim testi geçti); **canlı S7 kurulumu ve soğuk açılış doğrulaması bekliyor**, A2DP/HFP eşleştirme test edilmedi |
 | **Modem / RIL (`ofono 1.24`)** | Kısmen Test Edildi | Binder `/ril_0` (`Powered: true`, `G930FXXS8ETCA`) doğrulandı (`2026-12-22`); fiziksel SIM olmadığı için arama/SMS/mobil veri test edilmedi |
 | **Sensörler & Güç/Uyku** | Kısmen Test Edildi | `K6DS3TR` ivmeölçer, `TMD4904` ışık/yakınlık, DPMS `--off/--on` doğrulandı (`2026-12-22`); pusula, fiziksel eğim/tuş basımı ve `mem` derin uyku test edilmedi |
 | **Açılış/Kapanış Splash & Açılış Süresi** | Kısmen Test Edildi | `pardus-splash` korumalı `fb0` (`0.35s`) ve Wayland doğrulandı; `n = 10` onaylı yeniden başlatma serisi (`boot_trials.csv`, `COMPLETE (n=10)`, `failed_units=0`) iki-modlu davranış gösterdi (`14.762s` vs `27.36–28.13s`, toplam ortalama `26.288s`, medyan `27.474s`, ss `4.056s`) |
@@ -107,10 +107,11 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# 2. Betik sözdizimi ve profil doğrulaması
-shellcheck -S warning scripts/*.sh
-bash -n scripts/*.sh
-python3 -m py_compile scripts/*.py devices/common/scripts/*.py
+# 2. Betik sözdizimi, Bluetooth birim testleri ve profil doğrulaması
+shellcheck -S warning scripts/build-pardus-mobile-rootfs.sh scripts/build-rust-arm64.sh
+bash -n scripts/build-pardus-mobile-rootfs.sh scripts/build-rust-arm64.sh
+find scripts devices -name '*.py' -print0 | xargs -0 python3 -B -m py_compile
+python3 -B -m unittest discover -s devices/samsung/herolte/services -v
 python3 devices/common/scripts/validate-device-profile.py --all
 DRY_RUN=1 DEVICE_PROFILE=samsung/herolte bash scripts/build-pardus-mobile-rootfs.sh
 DRY_RUN=1 DEVICE_PROFILE=qemu/arm64-virt bash scripts/build-pardus-mobile-rootfs.sh

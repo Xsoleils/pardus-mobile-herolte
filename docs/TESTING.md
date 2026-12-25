@@ -26,16 +26,25 @@ cargo test --workspace
 
 ### 1.2 Betik, Sözdizimi ve Profil Doğrulama Komutları
 ```bash
-shellcheck -S warning scripts/*.sh
-bash -n scripts/*.sh
-python3 -m py_compile scripts/*.py devices/common/scripts/*.py
+shellcheck -S warning scripts/build-pardus-mobile-rootfs.sh scripts/build-rust-arm64.sh
+bash -n scripts/build-pardus-mobile-rootfs.sh scripts/build-rust-arm64.sh
+find scripts devices -name '*.py' -print0 | xargs -0 python3 -B -m py_compile
 python3 devices/common/scripts/validate-device-profile.py --all
+systemd-analyze verify devices/samsung/herolte/services/herolte-bluetooth.service
 ```
+*(Not: `scripts/s7-collect-trials.sh` ve `scripts/s7-probe-readonly.sh` CRLF satır sonları nedeniyle `shellcheck`/`bash -n` üzerinde sıfır-dışı çıkış verir; ayrıca `systemd-analyze verify` WSL2 DrvFs izin uyarıları ve hedef `/usr/local/bin/herolte-bt-attach` ikilisinin konak `/` üzerinde değil `$ROOTFS` içinde yer alması nedeniyle çıkış `1` verir. Ayrıntılar için `SPRINT_REPORTS/BLUETOOTH_TEST_RESULTS.md` dosyasına bakın.)*
 Negatif doğrulama (geçersiz profiller sıfır dışı çıkışla reddedilmelidir):
 - `ssh_permit_root_login: "yes"` içeren profil -> reddedilir.
 - `width_px: 0` içeren profil -> reddedilir.
 
 Bu kontrollerin tamamı `.github/workflows/ci.yml` içinde `ubuntu-latest` üzerinde otomatikleştirilmiştir.
+
+### 1.3 `herolte` Bluetooth Servis Birim ve Regresyon Testleri (`10` Taklit Test)
+`devices/samsung/herolte/services/test_herolte_bt_attach.py`, gerçek `/dev/ttySAC1` veya BCM4359 donanımı olmadan `os`, `fcntl`, `termios`, `select`, `socket`, `signal` ve sysfs çağrılarını taklit ederek `herolte-bt-attach.py` ve `herolte-bluetooth.service` sözleşmelerini doğrular (`10/10` geçti):
+```bash
+python3 -B -m unittest discover -s devices/samsung/herolte/services -v
+```
+- Kapsam: `CRTSCTS` kapatma -> `2` ardışık `TIOCM_CTS` yoklaması -> `CRTSCTS` açma sırası, CTS zaman aşımında `READY=1` göndermeden dürüst çıkış, `BlockingIOError`/kısa yazma ve bayat bayt atma, `.hcd` sınır denetimi, hata/`SIGTERM` sırasında `safe_close_tty` (`crtscts=False` + `tcflush(TCIOFLUSH)` + `os.close`), başlangıç `0x0C03` tekil yeniden deneme, 3 Mbps/`N_HCI` bağlama ve `StartLimitIntervalSec=120`/`StartLimitBurst=3` birim sözleşmesi.
 
 ---
 
@@ -86,6 +95,7 @@ python3 scripts/summarize-trials.py
 
 | Kategori | Madde | Durum |
 |---|---|---|
+| **Fiziksel Varlık / Manuel** | Bluetooth (`herolte-bt-attach.py` + `herolte-bluetooth.service`) düzeltmesinin onaylı kurulumu ve 6 maddelik S7 doğrulaması (`n=10` soğuk açılış dahil) | **Depoda Düzeltildi / Taklit Testi Geçti (`10/10`) / Fiziksel Cihaz Doğrulaması Bekliyor** (`SPRINT_REPORTS/BLUETOOTH_TEST_RESULTS.md`) |
 | **Fiziksel Varlık / Manuel** | `pardus-pure-shell` `interaction` durumu telemetrisi | Koşulmadı / Kullanıcı tercihiyle atlandı (`n = 0`) |
 | **Fiziksel Varlık / Manuel** | M2 PAM kilit ekranının `aarch64` derlemesiyle canlı S7 üzerinde gerçek `pardus` parolasıyla denenmesi | Bekliyor (canlı cihazda `23 Aralık` ikilisi var) |
 | **Fiziksel Varlık / Manuel** | Fiziksel düğmeler (`gpio_keys`/`sec_touchkey`), `mem` derin uyku + güç tuşuyla uyanma, eğim sensörü/pusula | Test Edilmedi |

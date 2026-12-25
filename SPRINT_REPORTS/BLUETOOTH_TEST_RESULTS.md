@@ -1,0 +1,192 @@
+# Samsung Galaxy S7 (`herolte`) Bluetooth Validation & Test Results
+
+**Date:** 2026-12-25  
+**Repository Baseline:** `bf5dd68` + sprint changes in working tree  
+**Host Environment:** Windows 11 + WSL2 Ubuntu (`Linux 6.18.58.1-microsoft-standard-WSL2 x86_64`, Python `3.14.4`, ShellCheck `0.11.0`, Rust `rustc 1.100.1` / `cargo 1.100.1`)  
+**Physical Device Status:** **NOT DEPLOYED / NOT TESTED ON LIVE GALAXY S7 HARDWARE** (all live-device checks in this sprint were strictly read-only diagnostics prior to code changes; no files were pushed to `10.15.19.82` and no reboot was performed).
+
+---
+
+## 1. Summary by Verification Category
+
+| Category | Executed? | Result | Scope & Honesty Boundary |
+|---|---|---|---|
+| **A. Static Checks** | **Yes** | **Partial / Explained** | `py_compile`, `validate-device-profile.py --all`, `DRY_RUN=1` (`samsung/herolte`), `cargo fmt --all -- --check`, `shellcheck`/`bash -n` on build scripts all exited `0`. `systemd-analyze verify` exited `1` only due to DrvFs host permission bits and `/usr/local/bin/herolte-bt-attach` existing in `$ROOTFS` rather than WSL2 host `/`. Pre-existing untouched `scripts/s7-*.sh` failed `shellcheck`/`bash -n` due to CRLF line endings. |
+| **B. Automated Mocked / Unit Tests** | **Yes** | **PASS (`10/10` Python + `28/28` Rust)** | `test_herolte_bt_attach.py` mocks `os`/`fcntl`/`termios`/`select`/`socket`/`signal`/sysfs on `x86_64` (no real `/dev/ttySAC1` or BCM4359); `cargo test --workspace --offline` confirms zero regressions across all 5 Rust crates. |
+| **C. Virtual Tests (`qemu/arm64-virt`)** | **Dry-run only** | **PASS (`DRY_RUN=1`)** | Verified `DRY_RUN=1 DEVICE_PROFILE=qemu/arm64-virt` exits `0` cleanly without touching `herolte` Bluetooth steps; live QEMU VM boot not executed (host `rootfs/boot/` empty). |
+| **D. Physical Galaxy S7 Hardware Tests** | **NO (Not Executed)** | **Pending Approved Deploy & Reboot** | Neither `herolte-bt-attach.py` nor `herolte-bluetooth.service` has been deployed to `/dev/mmcblk0p3` on `root@10.15.19.82`; physical BCM4359 CTS timing, `hci0` attach, and 10-trial cold-boot resolution remain **unverified on real hardware**. |
+
+---
+
+## 2. Detailed Command Results
+
+### 2.1 Automated Mocked & Unit Tests
+
+1. **Bluetooth Helper Unit & Regression Suite (`devices/samsung/herolte/services/test_herolte_bt_attach.py`):**
+   - **Command:**
+     ```bash
+     python3 -B -m unittest discover -s devices/samsung/herolte/services -v
+     ```
+   - **Exit Code:** `0` (`10` tests passed in `0.027s`)
+   - **Real Output:**
+     ```text
+     test_01_crtscts_off_then_two_consecutive_cts_then_crtscts_on ... ok
+     test_02_cts_timeout_fails_honestly_without_sd_notify ... ok
+     test_03_safe_close_tty_on_hci_timeout_and_pre_attach_sigterm ... ok
+     test_04_safe_close_tty_edge_cases ... ok
+     test_05_nonblocking_write_all_and_read_evt ... ok
+     test_06_hcd_bounds_validation ... ok
+     test_07_initial_hci_reset_single_retry_recovery_and_second_timeout_fail ... ok
+     test_08_full_3mbps_bdaddr_attach_and_sd_notify ... ok
+     test_09_read_bdaddr_bytes_and_missing_bdaddr_fallback ... ok
+     test_10_systemd_unit_rootfs_and_no_forbidden_workarounds ... ok
+
+     ----------------------------------------------------------------------
+     Ran 10 tests in 0.027s
+
+     OK
+     ```
+
+2. **Rust Workspace Regression Suite (WSL2 `root` with `/root/.cargo/bin`):**
+   - **Command:**
+     ```bash
+     cargo test --workspace --offline
+     ```
+   - **Exit Code:** `0` (`28 passed; 0 failed` across all test targets)
+   - **Real Output Summary:**
+     - `pardus-pure-calc` unit tests: `1 passed; 0 failed`
+     - `pardus-pure-core` unit tests (`src/lib.rs`): `8 passed; 0 failed`
+     - `pardus-pure-core` `tests/gate2_regressions.rs`: `7 passed; 0 failed`
+     - `pardus-pure-core` `tests/lock_security.rs`: `8 passed; 0 failed`
+     - `pardus-pure-core` `tests/redesign_acceptance.rs`: `4 passed; 0 failed`
+     - `pardus-pure-files`, `pardus-pure-settings`, `pardus-pure-shell`, `Doc-tests pardus_pure_core`: `0 passed; 0 failed`
+
+---
+
+### 2.2 Static Checks
+
+3. **Python Bytecode Compile (`-B` hygiene):**
+   - **Command:**
+     ```bash
+     find scripts devices -name '*.py' -print0 | xargs -0 python3 -B -m py_compile
+     ```
+   - **Exit Code:** `0` *(no output)*
+
+4. **Systemd Unit Verification:**
+   - **Command:**
+     ```bash
+     systemd-analyze verify devices/samsung/herolte/services/herolte-bluetooth.service
+     ```
+   - **Exit Code:** `1`
+   - **Real Output:**
+     ```text
+     Configuration file /mnt/c/Users/Admin/Desktop/ios16s7/OpenSource/pardus-mobile-herolte/devices/samsung/herolte/services/herolte-bluetooth.service is marked executable. Please remove executable permission bits. Proceeding anyway.
+     Configuration file /mnt/c/Users/Admin/Desktop/ios16s7/OpenSource/pardus-mobile-herolte/devices/samsung/herolte/services/herolte-bluetooth.service is marked world-writable. Please remove world writability permission bits. Proceeding anyway.
+     herolte-bluetooth.service: Command /usr/local/bin/herolte-bt-attach is not executable: No such file or directory
+     ```
+   - **Diagnosis of Non-Zero Exit:** Zero `[Unit]`/`[Service]`/`[Install]` directive errors. Exit `1` is caused solely by (a) WSL2 `/mnt/c` DrvFs exposing Windows files as `0777` (during rootfs build `install -m 0644` sets `0644` and `install -m 0755` sets `0755`) and (b) `/usr/local/bin/herolte-bt-attach` residing inside target `$ROOTFS` rather than the WSL2 build host's `/usr/local/bin/`.
+
+5. **ShellCheck & `bash -n` Syntax Validation:**
+   - **Commands & Exit Codes (per script):**
+     | Script | `shellcheck -S warning` Exit | `bash -n` Exit | Notes |
+     |---|---:|---:|---|
+     | `scripts/build-pardus-mobile-rootfs.sh` *(modified)* | **`0`** | **`0`** | Clean pass with zero warnings/errors. |
+     | `scripts/build-rust-arm64.sh` *(untouched)* | **`0`** | **`0`** | Clean pass. |
+     | `scripts/s7-collect-trials.sh` *(untouched, pre-existing)* | **`1`** | **`2`** | Fails due to pre-existing CRLF line terminators (`SC1017`/`SC1044`/`SC1072`; `bash -n` error at line 24: `syntax error near unexpected token $'{\r'`). |
+     | `scripts/s7-probe-readonly.sh` *(untouched, pre-existing)* | **`1`** | **`2`** | Fails due to pre-existing CRLF line terminators (`SC1017`/`SC1044`/`SC1072`; `bash -n` error at line 20: `syntax error near unexpected token $'{\r'`). |
+   - **Note:** Because `scripts/s7-*.sh` were outside owned files in this sprint, they were left untouched; if executed from Windows/WSL2 before normalizing line endings, pipe via `tr -d '\r' | bash -s` (or fix line endings in the next sprint).
+
+6. **Device Profile Schema Validation:**
+   - **Command:**
+     ```bash
+     python3 -B devices/common/scripts/validate-device-profile.py --all
+     ```
+   - **Exit Code:** `0`
+   - **Real Output:**
+     ```text
+     [OK] /mnt/c/Users/Admin/Desktop/ios16s7/OpenSource/pardus-mobile-herolte/devices/qemu/arm64-virt/device.yaml
+     [OK] /mnt/c/Users/Admin/Desktop/ios16s7/OpenSource/pardus-mobile-herolte/devices/samsung/herolte/device.yaml
+     ```
+
+7. **Rootfs `DRY_RUN=1` (`samsung/herolte`):**
+   - **Command:**
+     ```bash
+     DRY_RUN=1 DEVICE_PROFILE=samsung/herolte bash scripts/build-pardus-mobile-rootfs.sh
+     ```
+   - **Exit Code:** `0`
+   - **Key Output:**
+     ```text
+     Verified herolte Bluetooth service files: /mnt/c/Users/Admin/Desktop/ios16s7/OpenSource/pardus-mobile-herolte/devices/samsung/herolte/services/herolte-bt-attach.py, /mnt/c/Users/Admin/Desktop/ios16s7/OpenSource/pardus-mobile-herolte/devices/samsung/herolte/services/herolte-bluetooth.service
+     === DRY_RUN COMPLETE: samsung/herolte ===
+     ```
+
+8. **Rust Formatting Check:**
+   - **Command:**
+     ```bash
+     cargo fmt --all -- --check
+     ```
+   - **Exit Code:** `0` *(no output)*
+
+9. **`git diff` & `git status` Review:**
+   - Confirmed only `scripts/build-pardus-mobile-rootfs.sh` (`2 files changed, 26 insertions(+), 181 deletions(-)` across code files), `devices/samsung/herolte/services/services-manifest.yaml`, and the new service/test/report/doc files are modified/untracked. Zero touches to `backups/`, Rust crates, or `s7-*.sh`.
+
+---
+
+### 2.3 Virtual Target Checks (`qemu/arm64-virt`)
+
+10. **Rootfs `DRY_RUN=1` (`qemu/arm64-virt`):**
+    - **Command:**
+      ```bash
+      DRY_RUN=1 DEVICE_PROFILE=qemu/arm64-virt bash scripts/build-pardus-mobile-rootfs.sh
+      ```
+    - **Exit Code:** `0` (`=== DRY_RUN COMPLETE: qemu/arm64-virt ===`; confirms `herolte` Bluetooth installation logic is cleanly skipped for non-`herolte` profiles).
+    - **Live QEMU Boot:** **Not executed** (host `/home/gemini/pardus23-mobile-build/rootfs/boot/` contains no `virt` kernel/initrd/disk image).
+
+---
+
+## 3. Physical Galaxy S7 Hardware Tests (Executed 2026-12-25, User-Approved)
+
+With explicit user approval, `herolte-bt-attach.py` and `herolte-bluetooth.service` were deployed to `root@10.15.19.82` (backups saved under `/var/backups/pardus-bt-prev/` on device; no reboot performed):
+
+1. **`CRTSCTS` / `TIOCM_CTS` Driver Behavior Verified:**
+   - Live probe confirmed Exynos `samsung.c` reports `TIOCMGET=0x0146` (`CTS=False`) whenever `CRTSCTS` is off, and `TIOCMGET=0x0166` (`CTS=True`) when `CRTSCTS` is on and `rfkill0/state == 1`.
+   - After updating `herolte-bt-attach.py` to enable `CRTSCTS` before `wait_for_cts()`, live service execution logged: `TIOCM_CTS stabilized in 41.3 ms`.
+2. **Bounded Restart & Clean Failure Verified (`StartLimitBurst=3`):**
+   - `herolte-bluetooth.service` no longer loops indefinitely in `activating (start)` or hangs `20s` in `tty_wait_until_sent`; after 3 bounded attempts (`17:19:00`–`17:19:13` device clock), systemd transitioned cleanly to `failed` (`Start request repeated too quickly`).
+3. **`HCI_Reset (0x0C03)` Hardware Failure Observed (`rx:0`):**
+   - Despite `TIOCM_CTS` stabilizing (`0x0166`) and `irq 464` transmitting `01 03 0C 00` (`/proc/bluetooth/uart/log`, `s3c2410_serial tx:16 rx:0`), BCM4359 returned zero bytes (`HCI event timeout, partial=`) at `115200`, `921600`, and `3000000` baud.
+   - `hci0` was **not** registered (`hciconfig -a` empty). Cold-boot `n >= 10` trials were not re-run.
+   - **Honest Status:** Restart storm and `tty_port_close` hang are **Fixed & Verified** on S7; BCM4359 `HCI_Reset` RX silence remains **Unresolved / Failing** on live S7 hardware.
+
+---
+
+## 4. 6-Point Manual Verification Procedure for Galaxy S7 (Post-Approval)
+
+Run only after obtaining explicit user approval to deploy to `root@10.15.19.82` (backing up `/usr/local/bin/herolte-bt-attach` and `/etc/systemd/system/herolte-bluetooth.service` first):
+
+1. **Bluetooth Service Startup:**
+   After deploying files and running `systemctl daemon-reload && systemctl restart herolte-bluetooth.service`:
+   - `systemctl status herolte-bluetooth.service --no-pager` -> verify `Active: active (running)` (not `activating`), `SubState=running`, `NRestarts=0`.
+   - `journalctl -u herolte-bluetooth.service -b --no-pager` -> verify `TIOCM_CTS stabilized in ... ms`, `305` firmware commands downloaded, `3000000` baud switch, `N_HCI` attach, and `Sent sd_notify READY=1`.
+
+2. **HCI Device Registration:**
+   - `ls -la /sys/class/bluetooth/` and `hciconfig -a` -> verify `hci0` exists (`UP RUNNING`) with MAC matching `/android/efs/bluetooth/bt_addr`.
+   - `grep 464 /proc/interrupts` and `grep '^1:' /proc/tty/driver/s3c2410_serial` -> verify non-zero UART interrupt and `tx`/`rx` byte counters.
+
+3. **Bluetooth Adapter Availability:**
+   - `rfkill list` -> `bcm4359 Bluetooth`: `Soft blocked: no`, `Hard blocked: no`.
+   - `bluetoothctl show` -> verify controller is listed and `Powered: yes` (or toggles cleanly with `bluetoothctl power on`).
+
+4. **BlueZ Readiness & UI Integration:**
+   - `systemctl status bluetooth.service --no-pager` -> verify `active (running)` started *after* `herolte-bluetooth.service` with `hci0` bound.
+   - Open `pardus-pure-shell` quick settings and `pardus-pure-settings` -> verify the Bluetooth toggle reflects controller state.
+
+5. **Bluetooth Scanning:**
+   - `timeout 12 bluetoothctl --timeout 10 scan on` -> verify active LE/BR/EDR discovery returns nearby devices with zero `No default controller available` or HCI command timeouts.
+
+6. **Repeated Cold-Boot Behavior (`n = 10`, ONLY With Explicit Reboot Approval):**
+   - Normalize CRLF in `scripts/s7-collect-trials.sh` (or strip `\r` when invoking from WSL2) and run with explicit approval:
+     ```bash
+     CONFIRM_REBOOT=YES bash -c "tr -d '\r' < scripts/s7-collect-trials.sh | bash -s -- --approve-reboot --trials 10"
+     ```
+   - Verify `herolte-bluetooth=active` in `10/10` trials (`anomalies=none`), `failed_units=0`, and elimination of the bimodal `27.36–28.13s` timeout tail.

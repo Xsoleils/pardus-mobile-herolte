@@ -1,0 +1,22 @@
+[Unit]
+Description=Samsung Galaxy S7 (herolte) BCM4359 Bluetooth UART Attach
+After=android-mount.service systemd-rfkill.service
+Wants=android-mount.service
+Before=bluetooth.service
+ConditionPathExists=/dev/ttySAC1
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/bin/herolte-bt-attach
+Restart=on-failure
+RestartSec=3s
+TimeoutStartSec=20
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=bluetooth.target
+WantedBy=multi-user.target

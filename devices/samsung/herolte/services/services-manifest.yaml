@@ -41,3 +41,11 @@ lxc_container:
     - "/var/lib/lxc/android/pre-start.sh"
     - "/var/lib/lxc/android/mount.sh"
   mount_script: "/usr/sbin/mount-android.sh"
+
+service_sources:
+  - source: "devices/samsung/herolte/services/herolte-bt-attach.py"
+    target: "/usr/local/bin/herolte-bt-attach"
+    mode: "0755"
+  - source: "devices/samsung/herolte/services/herolte-bluetooth.service"
+    target: "/etc/systemd/system/herolte-bluetooth.service"
+    mode: "0644"
