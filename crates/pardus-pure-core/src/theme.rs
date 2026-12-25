@@ -348,6 +348,72 @@ window {
     min-width: 72px;
     min-height: 5px;
 }
+.lock-auth-card {
+    background-color: rgba(21, 25, 34, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 26px;
+    padding: 22px 20px;
+}
+.lock-auth-title {
+    font-size: 20px;
+    font-weight: 700;
+    color: #F4F6FA;
+}
+.lock-auth-user {
+    font-size: 13px;
+    font-weight: 600;
+    color: #F5A623;
+}
+.lock-auth-entry {
+    background-image: none;
+    background-color: #0E131D;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 14px;
+    color: #F4F6FA;
+    caret-color: #F5A623;
+    font-size: 16px;
+    padding: 10px 14px;
+    min-height: 48px;
+}
+.lock-auth-entry:focus {
+    border-color: #F5A623;
+}
+.lock-auth-status {
+    font-size: 13px;
+    font-weight: 500;
+    color: #CBD5E1;
+}
+.lock-auth-error {
+    font-size: 13px;
+    font-weight: 600;
+    color: #FF7B80;
+}
+.lock-btn-primary {
+    background-image: none;
+    background-color: #F5A623;
+    color: #0B0D12;
+    border: none;
+    border-radius: 14px;
+    font-size: 15px;
+    font-weight: 700;
+    padding: 10px 18px;
+    min-height: 48px;
+}
+.lock-btn-primary:disabled {
+    background-color: rgba(245, 166, 35, 0.45);
+    color: rgba(11, 13, 18, 0.70);
+}
+.lock-btn-secondary {
+    background-image: none;
+    background-color: #1E2430;
+    color: #F4F6FA;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 14px;
+    font-size: 15px;
+    font-weight: 600;
+    padding: 10px 18px;
+    min-height: 48px;
+}
 .night-overlay {
     background-color: rgba(255, 145, 50, 0.22);
 }

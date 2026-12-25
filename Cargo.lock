@@ -752,6 +752,7 @@ name = "pardus-pure-core"
 version = "0.2.0"
 dependencies = [
  "chrono",
+ "libc",
  "wayland-client",
  "wayland-protocols-wlr",
 ]

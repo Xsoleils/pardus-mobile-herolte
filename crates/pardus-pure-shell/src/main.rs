@@ -256,7 +256,13 @@ fn main() {
     {
         let tw = home_ui.top_win.clone();
         let nws = Rc::clone(&nav_win_slot);
-        lock_ui.win.connect_hide(move |_| {
+        let st = Rc::clone(&state);
+        lock_ui.win.connect_hide(move |w| {
+            if st.borrow().lock_visible {
+                w.set_keyboard_mode(KeyboardMode::Exclusive);
+                w.show_all();
+                return;
+            }
             tw.show_all();
             if let Some(nw) = nws.borrow().as_ref() {
                 nw.show_all();
