@@ -1,0 +1,43 @@
+device_id: "samsung/herolte"
+
+systemd_units:
+  enabled:
+    - "ssh.service"
+    - "NetworkManager.service"
+    - "pardus-mobile.service"
+    - "pardus-boot-splash.service"
+    - "usb-tethering.service"
+    - "android-mount.service"
+    - "lxc@android.service"
+    - "herolte-bluetooth.service"
+    - "bluetooth.service"
+    - "ofono.service"
+  disabled:
+    - "phosh.service"
+
+systemd_dropins:
+  - path: "/etc/systemd/system/phosh.service.d/99-pardus-user.conf"
+    purpose: "Run phosh as UID 1000 user pardus when manually invoked."
+  - path: "/etc/systemd/system/android-mount.service.d/10-selinux.conf"
+    purpose: "Clear Droidian ExecStartPost to avoid 0-byte libselinux_stubs.so LD_PRELOAD trap."
+  - path: "/etc/systemd/system/bluebinder.service.d/10-herolte-boot.conf"
+    purpose: "Guard bluebinder with ConditionFileNotEmpty when BT HAL .rc is masked, avoiding 60s boot stall."
+  - path: "/etc/systemd/system/iio-sensor-proxy.service.d/20-wait-sensorfwd-hybris.conf"
+    purpose: "Wait for com.nokia.SensorService orientationsensor plugin before starting iio-sensor-proxy."
+  - path: "/etc/systemd/system/pardus-mobile.service.d/20-splash-shutdown.conf"
+    purpose: "Show Wayland shutdown splash only when poweroff/reboot/halt target is queued."
+  - path: "/etc/systemd/system/android-service@hwcomposer.service.d/10-herolte-name.conf"
+    purpose: "Select deterministic vendor.hwcomposer-2-1 HAL service."
+  - path: "/etc/systemd/system/usb-tethering.service.d/10-herolte-delay.conf"
+    purpose: "Use Type=notify and restart policy aligned with 13s usb_notify wait."
+
+udev_rules:
+  - "/etc/udev/rules.d/70-exynos8890.rules"
+  - "/etc/udev/rules.d/99-exynos8890-fimc-lock.rules"
+
+lxc_container:
+  config: "/var/lib/lxc/android/config"
+  hooks:
+    - "/var/lib/lxc/android/pre-start.sh"
+    - "/var/lib/lxc/android/mount.sh"
+  mount_script: "/usr/sbin/mount-android.sh"

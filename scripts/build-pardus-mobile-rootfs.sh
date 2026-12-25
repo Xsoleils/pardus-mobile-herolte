@@ -6,12 +6,184 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-ROOTFS="${1:-/home/gemini/pardus23-mobile-build/rootfs}"
+ROOTFS_ARG=""
+DEVICE_PROFILE="${DEVICE_PROFILE:-samsung/herolte}"
+DRY_RUN="${DRY_RUN:-0}"
 CLEAN_BUILD="${CLEAN_BUILD:-0}"
 PARDUS_MIRROR="${PARDUS_MIRROR:-http://depo.pardus.org.tr/pardus}"
 DEBOOTSTRAP_SCRIPT="${DEBOOTSTRAP_SCRIPT:-/usr/share/debootstrap/scripts/bookworm}"
 UT_VENDOR_IMG="${UT_VENDOR_IMG:-}"
 UT_HALIUM_OVERLAY_DIR="${UT_HALIUM_OVERLAY_DIR:-}"
+RUST_BIN_DIR="${RUST_BIN_DIR:-$REPO_ROOT/target/aarch64-unknown-linux-gnu/release}"
+
+usage() {
+    cat <<USAGE
+Usage: $0 [OPTIONS] [ROOTFS]
+
+Options:
+  --profile <vendor/device>  Device profile under devices/ (default: samsung/herolte)
+  --dry-run                  Validate profile, check firmware/binaries, render manifest, exit 0
+  -h, --help                 Show this help message
+
+Environment variables:
+  DEVICE_PROFILE             Device profile ID (default: samsung/herolte)
+  DRY_RUN=1                  Same as --dry-run
+  RUST_BIN_DIR               Directory with aarch64 release binaries
+  UT_VENDOR_IMG              Path to vendor.img (herolte)
+  UT_HALIUM_OVERLAY_DIR      Path to /opt/halium-overlay tree (herolte)
+USAGE
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --profile)
+            if [ "$#" -lt 2 ]; then
+                echo "ERROR: --profile requires a <vendor/device> argument." >&2
+                exit 2
+            fi
+            DEVICE_PROFILE="$2"
+            shift 2
+            ;;
+        --profile=*)
+            DEVICE_PROFILE="${1#*=}"
+            shift
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            if [ "$#" -gt 0 ] && [ -z "$ROOTFS_ARG" ]; then
+                ROOTFS_ARG="$1"
+                shift
+            fi
+            break
+            ;;
+        -*)
+            echo "ERROR: Unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+        *)
+            if [ -n "$ROOTFS_ARG" ]; then
+                echo "ERROR: Unexpected extra positional argument: $1" >&2
+                exit 2
+            fi
+            ROOTFS_ARG="$1"
+            shift
+            ;;
+    esac
+done
+
+ROOTFS="${ROOTFS_ARG:-/home/gemini/pardus23-mobile-build/rootfs}"
+PROFILE_PATH="$REPO_ROOT/devices/$DEVICE_PROFILE/device.yaml"
+VALIDATOR_SCRIPT="$REPO_ROOT/devices/common/scripts/validate-device-profile.py"
+MANIFEST_SCRIPT="$REPO_ROOT/devices/common/scripts/render-build-manifest.py"
+
+echo "=== [0/6] Validating device profile ($DEVICE_PROFILE) ==="
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "ERROR: python3 is required for device-profile validation." >&2
+    exit 1
+fi
+if [ ! -f "$PROFILE_PATH" ]; then
+    echo "ERROR: Device profile not found: $PROFILE_PATH" >&2
+    exit 1
+fi
+python3 "$VALIDATOR_SCRIPT" "$PROFILE_PATH"
+
+SUPPORT_TIER="$(python3 -c 'import sys, yaml; d=yaml.safe_load(open(sys.argv[1], encoding="utf-8")); print(d["device"]["support_tier"])' "$PROFILE_PATH")"
+OVERLAY_REQUIRED="$(python3 -c 'import sys, yaml; d=yaml.safe_load(open(sys.argv[1], encoding="utf-8")); print("1" if d["firmware"]["overlay_dir_required"] else "0")' "$PROFILE_PATH")"
+
+if [ "$SUPPORT_TIER" != "physical-prototype" ] && [ "$DRY_RUN" != "1" ]; then
+    echo "ERROR: Device profile '$DEVICE_PROFILE' has support_tier='$SUPPORT_TIER'. Virtual-profile full rootfs assembly is not implemented; run with DRY_RUN=1 (--dry-run) for static/dry-run validation." >&2
+    exit 1
+fi
+
+MISSING_FIRMWARE=()
+if [ "$DEVICE_PROFILE" = "samsung/herolte" ]; then
+    if [ -n "$UT_VENDOR_IMG" ]; then
+        if [ ! -f "$UT_VENDOR_IMG" ]; then
+            echo "WARNING: UT_VENDOR_IMG=$UT_VENDOR_IMG does not exist." >&2
+            MISSING_FIRMWARE+=("herolte-vendor-img (UT_VENDOR_IMG=$UT_VENDOR_IMG missing)")
+        fi
+    elif [ "$CLEAN_BUILD" = "1" ] || [ ! -f "$ROOTFS/var/lib/lxc/android/vendor.img" ]; then
+        echo "INFO: UT_VENDOR_IMG not set and $ROOTFS/var/lib/lxc/android/vendor.img not present."
+        MISSING_FIRMWARE+=("herolte-vendor-img (/var/lib/lxc/android/vendor.img; set UT_VENDOR_IMG)")
+    fi
+fi
+
+if [ "$OVERLAY_REQUIRED" = "1" ]; then
+    if [ -n "$UT_HALIUM_OVERLAY_DIR" ]; then
+        if [ ! -d "$UT_HALIUM_OVERLAY_DIR" ]; then
+            echo "WARNING: UT_HALIUM_OVERLAY_DIR=$UT_HALIUM_OVERLAY_DIR does not exist." >&2
+            MISSING_FIRMWARE+=("halium-overlay (UT_HALIUM_OVERLAY_DIR=$UT_HALIUM_OVERLAY_DIR missing)")
+        fi
+    elif [ "$CLEAN_BUILD" = "1" ] || [ ! -d "$ROOTFS/opt/halium-overlay" ]; then
+        echo "INFO: UT_HALIUM_OVERLAY_DIR not set and $ROOTFS/opt/halium-overlay not present."
+        MISSING_FIRMWARE+=("halium-overlay (/opt/halium-overlay; set UT_HALIUM_OVERLAY_DIR)")
+    fi
+fi
+
+echo "--- Profile feature status notices ($DEVICE_PROFILE) ---"
+python3 - "$PROFILE_PATH" <<'PYEOF'
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    data = yaml.safe_load(fh)
+
+flagged = [
+    (name, info.get("status", ""), info.get("notes", ""))
+    for name, info in sorted(data.get("features", {}).items())
+    if info.get("status") in ("unsupported", "blocked")
+]
+if not flagged:
+    print("No unsupported or blocked features declared.")
+else:
+    for name, status, notes in flagged:
+        print(f"FEATURE [{status.upper()}] {name}: {notes}")
+PYEOF
+
+RUST_BINS=(pardus-pure-shell pardus-pure-settings pardus-pure-files pardus-pure-calc)
+PRESENT_RUST_BINS=()
+MISSING_RUST_BINS=()
+for bin in "${RUST_BINS[@]}"; do
+    if [ -f "$RUST_BIN_DIR/$bin" ]; then
+        PRESENT_RUST_BINS+=("$bin")
+    else
+        MISSING_RUST_BINS+=("$bin")
+    fi
+done
+if [ "${#MISSING_RUST_BINS[@]}" -gt 0 ]; then
+    echo "WARNING: Cross-compiled aarch64 Rust binaries missing in $RUST_BIN_DIR: ${MISSING_RUST_BINS[*]}. Run 'bash scripts/build-rust-arm64.sh' to build them." >&2
+fi
+
+if [ "$DRY_RUN" = "1" ]; then
+    echo "=== DRY_RUN=1: Skipping root check, debootstrap, and chroot mutations ==="
+    echo "Profile: $DEVICE_PROFILE (support_tier=$SUPPORT_TIER)"
+    echo "Target rootfs path: $ROOTFS"
+    echo "Detected Rust binaries (${#PRESENT_RUST_BINS[@]}/${#RUST_BINS[@]}): ${PRESENT_RUST_BINS[*]:-none}"
+    echo "Missing firmware/overlay items: ${#MISSING_FIRMWARE[@]}"
+    MANIFEST_ARGS=(--profile "$PROFILE_PATH" --dry-run --stdout)
+    if [ "${#PRESENT_RUST_BINS[@]}" -gt 0 ]; then
+        for bin in "${PRESENT_RUST_BINS[@]}"; do
+            MANIFEST_ARGS+=(--installed-rust-binary "$bin")
+        done
+    fi
+    if [ "${#MISSING_FIRMWARE[@]}" -gt 0 ]; then
+        for fw in "${MISSING_FIRMWARE[@]}"; do
+            MANIFEST_ARGS+=(--missing-firmware "$fw")
+        done
+    fi
+    python3 "$MANIFEST_SCRIPT" "${MANIFEST_ARGS[@]}"
+    echo "=== DRY_RUN COMPLETE: $DEVICE_PROFILE ==="
+    exit 0
+fi
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "Run as root (e.g., wsl -u root bash $0)" >&2
@@ -598,6 +770,9 @@ chmod 0644 /etc/phosh/phoc.ini
 cat > /usr/local/bin/pardus-mobile-launch <<'EOF'
 #!/bin/sh
 /usr/local/bin/pardus-splash --mode wayland --duration 1.3 --message "Pardus Mobile 23 Başlatılıyor..." >/dev/null 2>&1 &
+if [ -x /usr/bin/pardus-pure-shell ]; then
+    exec /usr/bin/pardus-pure-shell
+fi
 exec /usr/bin/pardus-mobile-shell
 EOF
 chmod 0755 /usr/local/bin/pardus-mobile-launch
@@ -1257,15 +1432,28 @@ systemctl enable ssh NetworkManager pardus-mobile pardus-boot-splash usb-tetheri
 rm -rf /var/cache/apt/archives/*.deb /tmp/*
 CHROOT
 
-echo "=== [5/6] Installing Pardus Shell, Splash & optional vendor.img / halium-overlay ==="
+echo "=== [5/6] Installing Rust Pardus Pure Binaries, Splash & optional vendor.img / halium-overlay ==="
 if [ -f "$SCRIPT_DIR/pardus-splash.py" ]; then
     install -d -m 0755 "$ROOTFS/usr/local/bin"
     install -m 0755 -o 0 -g 0 "$SCRIPT_DIR/pardus-splash.py" "$ROOTFS/usr/local/bin/pardus-splash"
 fi
-if [ -f "$REPO_ROOT/shell/pardus-mobile-shell.py" ]; then
-    install -d -m 0755 "$ROOTFS/usr/bin"
-    install -m 0755 -o 0 -g 0 "$REPO_ROOT/shell/pardus-mobile-shell.py" "$ROOTFS/usr/bin/pardus-mobile-shell"
+
+install -d -m 0755 "$ROOTFS/usr/bin"
+INSTALLED_RUST_BINS=()
+for bin in "${RUST_BINS[@]}"; do
+    if [ -f "$RUST_BIN_DIR/$bin" ]; then
+        install -m 0755 -o 0 -g 0 "$RUST_BIN_DIR/$bin" "$ROOTFS/usr/bin/$bin"
+        INSTALLED_RUST_BINS+=("$bin")
+        echo "Installed $bin -> $ROOTFS/usr/bin/$bin"
+    else
+        echo "WARNING: Rust binary $RUST_BIN_DIR/$bin not found; run 'bash scripts/build-rust-arm64.sh' before booting." >&2
+    fi
+done
+if [ -x "$ROOTFS/usr/bin/pardus-pure-shell" ]; then
+    ln -sf pardus-pure-shell "$ROOTFS/usr/bin/pardus-mobile-shell"
+    echo "Linked /usr/bin/pardus-mobile-shell -> pardus-pure-shell"
 fi
+
 if [ -n "$UT_VENDOR_IMG" ]; then
     if [ -f "$UT_VENDOR_IMG" ]; then
         install -d -m 0755 "$ROOTFS/var/lib/lxc/android"
@@ -1290,7 +1478,26 @@ else
     echo "INFO: UT_HALIUM_OVERLAY_DIR not set. Copy herolte /opt/halium-overlay tree to $ROOTFS/opt/halium-overlay/ before booting."
 fi
 
+MANIFEST_ARGS=(
+    --profile "$PROFILE_PATH"
+    --output "$ROOTFS/etc/pardus-mobile/build-manifest.json"
+)
+if [ "${#INSTALLED_RUST_BINS[@]}" -gt 0 ]; then
+    for bin in "${INSTALLED_RUST_BINS[@]}"; do
+        MANIFEST_ARGS+=(--installed-rust-binary "$bin")
+    done
+fi
+if [ "${#MISSING_FIRMWARE[@]}" -gt 0 ]; then
+    for fw in "${MISSING_FIRMWARE[@]}"; do
+        MANIFEST_ARGS+=(--missing-firmware "$fw")
+    done
+fi
+python3 "$MANIFEST_SCRIPT" "${MANIFEST_ARGS[@]}"
+chmod 0644 "$ROOTFS/etc/pardus-mobile/build-manifest.json"
+echo "Wrote build manifest -> $ROOTFS/etc/pardus-mobile/build-manifest.json"
+
 echo "=== [6/6] Verifying Pardus 23 Mobile rootfs ==="
 cat "$ROOTFS/etc/os-release"
+cat "$ROOTFS/etc/pardus-mobile/build-manifest.json"
 chroot "$ROOTFS" dpkg -l systemd libc6 phosh phoc adaptation-hybris droidian-quirks-api30 libhybris pulseaudio pulseaudio-modules-droid-jb2q ofono ofono-ril-binder-plugin pardus-software pardus-about hybris-usb | grep -E '^ii'
 echo "=== DONE: $ROOTFS ==="

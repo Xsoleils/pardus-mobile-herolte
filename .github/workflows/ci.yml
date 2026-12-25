@@ -2,9 +2,9 @@ name: Pardus Mobile CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, research/2204a-readiness ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, research/2204a-readiness ]
 
 jobs:
   rust:
@@ -31,14 +31,55 @@ jobs:
       - name: Unit tests
         run: cargo test --workspace
 
-  shell:
-    name: ShellCheck
+  scripts-and-profiles:
+    name: Shell, Python, Device Profiles & Rootfs Dry-Run
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install ShellCheck and PyYAML
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck python3-yaml
+
       - name: ShellCheck
-        uses: ludeeus/action-shellcheck@master
-        with:
-          scandir: ./scripts
-          severity: warning
+        run: shellcheck -S warning scripts/*.sh
+
+      - name: Bash syntax check
+        run: bash -n scripts/*.sh
+
+      - name: Python syntax check
+        run: find scripts devices -name '*.py' -print0 | xargs -0 python3 -m py_compile
+
+      - name: Validate all device profiles
+        run: python3 devices/common/scripts/validate-device-profile.py --all
+
+      - name: Reject invalid device profiles (negative tests)
+        run: |
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          sed 's/ssh_permit_root_login: "prohibit-password"/ssh_permit_root_login: "yes"/' \
+            devices/samsung/herolte/device.yaml > "$tmpdir/bad_ssh.yaml"
+          sed 's/width_px: 720/width_px: 0/' \
+            devices/samsung/herolte/device.yaml > "$tmpdir/bad_width.yaml"
+          if python3 devices/common/scripts/validate-device-profile.py "$tmpdir/bad_ssh.yaml"; then
+            echo "ERROR: bad_ssh.yaml unexpectedly passed validation" >&2
+            exit 1
+          fi
+          if python3 devices/common/scripts/validate-device-profile.py "$tmpdir/bad_width.yaml"; then
+            echo "ERROR: bad_width.yaml unexpectedly passed validation" >&2
+            exit 1
+          fi
+
+      - name: Dry-run rootfs check (samsung/herolte)
+        run: DRY_RUN=1 DEVICE_PROFILE=samsung/herolte bash scripts/build-pardus-mobile-rootfs.sh
+
+      - name: Dry-run rootfs check (qemu/arm64-virt)
+        run: DRY_RUN=1 DEVICE_PROFILE=qemu/arm64-virt bash scripts/build-pardus-mobile-rootfs.sh
+
+      - name: Verify non-dry-run virtual profile fails cleanly
+        run: |
+          if DEVICE_PROFILE=qemu/arm64-virt bash scripts/build-pardus-mobile-rootfs.sh; then
+            echo "ERROR: non-dry-run qemu/arm64-virt unexpectedly succeeded" >&2
+            exit 1
+          fi

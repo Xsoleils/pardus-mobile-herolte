@@ -1,0 +1,292 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pardus.org.tr/schemas/pardus-mobile/device-profile-v1.0.json",
+  "title": "Pardus Mobile Device Profile Schema",
+  "description": "Versioned schema (v1.0) for modular Pardus Mobile device profiles.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "device",
+    "boot",
+    "display",
+    "security",
+    "features",
+    "firmware",
+    "services"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0",
+      "description": "Exact device profile schema version."
+    },
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "vendor",
+        "model",
+        "codename",
+        "arch",
+        "support_tier",
+        "description"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+/[a-z0-9-]+$"
+        },
+        "vendor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "codename": {
+          "type": "string",
+          "minLength": 1
+        },
+        "arch": {
+          "type": "string",
+          "const": "arm64"
+        },
+        "support_tier": {
+          "type": "string",
+          "enum": [
+            "physical-prototype",
+            "virtual-experimental"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "boot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kernel_version",
+        "adaptation",
+        "rootfs_target",
+        "partition_notes",
+        "cmdline_or_dtb"
+      ],
+      "properties": {
+        "kernel_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "adaptation": {
+          "type": "string",
+          "enum": [
+            "halium-11",
+            "mainline-virt"
+          ]
+        },
+        "rootfs_target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "partition_notes": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cmdline_or_dtb": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "display": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "compositor",
+        "width_px",
+        "height_px",
+        "refresh_hz",
+        "scale",
+        "outputs",
+        "session_lock_protocol"
+      ],
+      "properties": {
+        "compositor": {
+          "type": "string",
+          "const": "phoc"
+        },
+        "width_px": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height_px": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "refresh_hz": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "scale": {
+          "type": "number",
+          "minimum": 1
+        },
+        "outputs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "session_lock_protocol": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "security": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ssh_permit_root_login",
+        "ssh_password_auth",
+        "pam_service",
+        "lock_mechanism"
+      ],
+      "properties": {
+        "ssh_permit_root_login": {
+          "type": "string",
+          "enum": [
+            "prohibit-password",
+            "no"
+          ]
+        },
+        "ssh_password_auth": {
+          "type": "boolean"
+        },
+        "pam_service": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lock_mechanism": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "features": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "backend",
+          "notes"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "supported",
+              "partial",
+              "blocked",
+              "unsupported",
+              "untested"
+            ]
+          },
+          "backend": {
+            "type": "string",
+            "minLength": 1
+          },
+          "notes": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "firmware": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "required_blobs",
+        "overlay_dir_required"
+      ],
+      "properties": {
+        "required_blobs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "target_path",
+              "source",
+              "optional"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "target_path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1
+              },
+              "optional": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "overlay_dir_required": {
+          "type": "boolean"
+        }
+      }
+    },
+    "services": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "systemd_enable",
+        "systemd_dropins",
+        "udev_rules"
+      ],
+      "properties": {
+        "systemd_enable": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "systemd_dropins": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "udev_rules": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,105 @@
+schema_version: "1.0"
+
+device:
+  id: "qemu/arm64-virt"
+  vendor: "QEMU"
+  model: "QEMU ARM64 Virt Machine"
+  codename: "arm64-virt"
+  arch: "arm64"
+  support_tier: "virtual-experimental"
+  description: >-
+    Virtual experimental reference profile for QEMU aarch64 virt machine.
+    Used for schema validation and DRY_RUN=1 build-logic checks only; full
+    virtual rootfs assembly and live QEMU boot require a separate mainline arm64
+    virt kernel/initrd/rootfs artifact and are strictly separate from physical herolte support.
+
+boot:
+  kernel_version: "6.1-mainline-virt"
+  adaptation: "mainline-virt"
+  rootfs_target: "/dev/vda2"
+  partition_notes: >-
+    Virtual disk layout (/dev/vda) for qemu-system-aarch64 with UEFI (QEMU_EFI.fd)
+    or direct -kernel/-initrd boot. Not implemented in build-pardus-mobile-rootfs.sh.
+  cmdline_or_dtb: "console=ttyAMA0 root=/dev/vda2 rw"
+
+display:
+  compositor: "phoc"
+  width_px: 720
+  height_px: 1280
+  refresh_hz: 60
+  scale: 2
+  outputs:
+    - "Virtual-1"
+  session_lock_protocol: "none (virtual-experimental profile; depends on distro wlroots version)"
+
+security:
+  ssh_permit_root_login: "prohibit-password"
+  ssh_password_auth: false
+  pam_service: "login"
+  lock_mechanism: "gtk-layer-shell-overlay-pam-no-ext-session-lock"
+
+features:
+  display_gpu:
+    status: "untested"
+    backend: "phoc (virtio-gpu / DRM or headless)"
+    notes: "Virtual-experimental target only; live QEMU boot requires external arm64 virt kernel/initrd/rootfs."
+  touchscreen:
+    status: "untested"
+    backend: "virtio-input / pointer emulation"
+    notes: "Not booted or tested in live QEMU."
+  turkish_osk:
+    status: "untested"
+    backend: "squeekboard (tr, tr+f)"
+    notes: "Layout files validated in physical herolte profile; virtual QEMU session untested."
+  wifi:
+    status: "unsupported"
+    backend: "none"
+    notes: "No physical Wi-Fi radio in QEMU virt machine; uses virtio-net ethernet if booted."
+  usb_rndis:
+    status: "unsupported"
+    backend: "none"
+    notes: "Samsung Exynos android_usb RNDIS gadget does not exist on QEMU virt."
+  audio:
+    status: "untested"
+    backend: "pulseaudio (virtio-snd or intel-hda)"
+    notes: "Halium droid audio modules do not apply to mainline-virt."
+  bluetooth:
+    status: "unsupported"
+    backend: "none"
+    notes: "No Broadcom BCM4359 UART hardware in QEMU virt."
+  modem_ril:
+    status: "unsupported"
+    backend: "none"
+    notes: "No Samsung Shannon RIL or physical SIM hardware in QEMU virt."
+  sensors:
+    status: "unsupported"
+    backend: "none"
+    notes: "No Halium sensorfwd / K6DS3TR / TMD4904 hardware in QEMU virt."
+  camera:
+    status: "unsupported"
+    backend: "none"
+    notes: "No Exynos fimc-is2 camera pipeline in QEMU virt."
+  fingerprint:
+    status: "unsupported"
+    backend: "none"
+    notes: "No fingerprint sensor in QEMU virt."
+  nfc:
+    status: "unsupported"
+    backend: "none"
+    notes: "No NFC controller in QEMU virt."
+  gps:
+    status: "unsupported"
+    backend: "none"
+    notes: "No GNSS hardware in QEMU virt."
+
+firmware:
+  overlay_dir_required: false
+  required_blobs: []
+
+services:
+  systemd_enable:
+    - "ssh"
+    - "NetworkManager"
+    - "pardus-mobile"
+  systemd_dropins: []
+  udev_rules: []

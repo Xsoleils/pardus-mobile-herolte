@@ -1,0 +1,30 @@
+device_id: "samsung/herolte"
+overlay_dir_required: true
+overlay_target_dir: "/opt/halium-overlay"
+
+artifacts:
+  - name: "herolte-vendor-img"
+    env_var: "UT_VENDOR_IMG"
+    rootfs_path: "/var/lib/lxc/android/vendor.img"
+    optional: false
+    description: "Android 11 / Halium-11 vendor partition image for SM-G930F."
+  - name: "herolte-halium-overlay"
+    env_var: "UT_HALIUM_OVERLAY_DIR"
+    rootfs_path: "/opt/halium-overlay"
+    optional: false
+    description: "Halium-11 overlay tree (utaudio.rc, init overrides, sensorhub, gnss, fingerprint)."
+  - name: "herolte-android-rootfs"
+    env_var: ""
+    rootfs_path: "/var/lib/lxc/android/android-rootfs.img"
+    optional: false
+    description: "Provided by Droidian adaptation-hybris package or copied externally."
+  - name: "bcm4359-semco-firmware"
+    env_var: ""
+    rootfs_path: "/android/vendor/firmware/bcm4359C0_semco.hcd"
+    optional: false
+    description: "Broadcom BCM4359C0 Bluetooth UART firmware (inside mounted vendor.img)."
+  - name: "bcm4359-murata-firmware"
+    env_var: ""
+    rootfs_path: "/android/vendor/firmware/bcm4359C0_murata.hcd"
+    optional: true
+    description: "Alternate Murata BCM4359C0 module firmware (inside mounted vendor.img)."

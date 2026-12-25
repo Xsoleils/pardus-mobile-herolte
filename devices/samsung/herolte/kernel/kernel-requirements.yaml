@@ -1,0 +1,33 @@
+device_id: "samsung/herolte"
+kernel_version: "3.18.140"
+arch: "arm64"
+soc: "Exynos 8890"
+adaptation: "halium-11"
+boot_partition: "/dev/sda5"
+rootfs_partition: "/dev/mmcblk0p3"
+standalone_boot_kernel_in_rootfs: false
+
+observed_kernel_options:
+  CONFIG_BACKPORT_BT_HCIVHCI: false
+  CONFIG_BACKPORT_BT_HCIUART: true
+  CONFIG_BACKPORT_BT_HCIUART_H4: true
+  CONFIG_BACKPORT_BT_HCIUART_BCM: true
+  proc_smaps_rollup: false
+  halium_binder_node: "/dev/binder"
+
+quirks_and_mitigations:
+  - id: "no-bt-hcivhci"
+    description: "No /dev/vhci; bluebinder cannot attach BCM4359."
+    mitigation: "herolte-bt-attach + herolte-bluetooth.service on /dev/ttySAC1 at 3000000 baud."
+  - id: "decon-sysmmu-fb0-panic"
+    description: "FBIOPAN_DISPLAY after hwcomposer S3CFB_WIN_CONFIG triggers 13a10000.sysmmu IOMMU panic."
+    mitigation: "pardus-splash.py skips fb0 mmap when hwcomposer is active or smem_len < 29491200."
+  - id: "fimc-is2-enuminput-loop"
+    description: "V4L2 VIDIOC_ENUMINPUT loops in kernel driver."
+    mitigation: "99-exynos8890-fimc-lock.rules restricts video*/v4l-subdev* to 0600 root:root (camera blocked)."
+  - id: "usb-notify-12s-delay"
+    description: "Samsung usb_notify delays RNDIS gadget enablement for 12s after boot."
+    mitigation: "/usr/bin/usb-tethering waits until /proc/uptime >= 13s."
+  - id: "no-smaps-rollup"
+    description: "Linux 3.18 lacks /proc/<PID>/smaps_rollup."
+    mitigation: "Measurement scripts sum Pss from /proc/<PID>/smaps and read VmRSS from /proc/<PID>/status."

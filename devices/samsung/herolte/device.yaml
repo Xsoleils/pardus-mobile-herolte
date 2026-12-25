@@ -1,0 +1,163 @@
+schema_version: "1.0"
+
+device:
+  id: "samsung/herolte"
+  vendor: "Samsung"
+  model: "Galaxy S7 (SM-G930F)"
+  codename: "herolte"
+  arch: "arm64"
+  support_tier: "physical-prototype"
+  description: >-
+    Pardus 23 (yirmiuc, arm64) running on Samsung Galaxy S7 Exynos 8890 over
+    Halium-11 / Linux 3.18.140 with phoc 0.28.0 and native Rust Wayland shell.
+    Build-time SSH defaults are hardened (prohibit-password / PasswordAuthentication no);
+    pre-existing live device sshd -T still requires explicit synchronization if desired.
+
+boot:
+  kernel_version: "3.18.140"
+  adaptation: "halium-11"
+  rootfs_target: "/dev/mmcblk0p3"
+  partition_notes: >-
+    Pardus rootfs resides on microSD partition /dev/mmcblk0p3 with self-contained
+    /var/lib/pardus-userdata, sharing /dev/sda5 (BOOT) with Ubuntu Touch (/dev/sda18).
+    Never write to /dev/sda6 (RECOVERY), /dev/sda18, EFS, CPEFS, or PARAM.
+  cmdline_or_dtb: "exynos8890-herolte (Halium-11 /dev/sda5 Android boot image; no standalone rootfs /boot kernel)"
+
+display:
+  compositor: "phoc"
+  width_px: 720
+  height_px: 1280
+  refresh_hz: 60
+  scale: 2
+  outputs:
+    - "HWCOMPOSER-1"
+    - "HWCOMPOSER-2"
+  session_lock_protocol: "none (ext-session-lock-v1 and wlr-session-lock-v1 absent in phoc 0.28.0 / libwlroots7d 0.12.0)"
+
+security:
+  ssh_permit_root_login: "prohibit-password"
+  ssh_password_auth: false
+  pam_service: "login"
+  lock_mechanism: "gtk-layer-shell-overlay-pam-no-ext-session-lock"
+
+features:
+  display_gpu:
+    status: "supported"
+    backend: "phoc 0.28.0 + libhybris hwcomposer + ARM Mali-T880"
+    notes: "Physical panel 1440x2560 @ 60 Hz (720x1280 logical @ scale 2 baseline; phoc.ini sets scale=3 on HWCOMPOSER-1/2). Gamma control unsupported; night light uses click-through Wayland overlay."
+  touchscreen:
+    status: "supported"
+    backend: "sec_touchscreen (/dev/input/event1) + libinput"
+    notes: "10-finger multitouch verified via evtest/libinput and live touch UI."
+  turkish_osk:
+    status: "supported"
+    backend: "squeekboard 1.21.0 (tr, tr+f layouts)"
+    notes: "Custom Turkish Q and Turkish F YAML layouts installed under /home/pardus/.local/share/squeekboard/keyboards."
+  wifi:
+    status: "supported"
+    backend: "wlan0 (NetworkManager + wpasupplicant)"
+    notes: "Verified live association and IP connectivity."
+  usb_rndis:
+    status: "supported"
+    backend: "/usr/bin/usb-tethering (rndis0 10.15.19.82/24)"
+    notes: "Includes 13s uptime wait for Samsung S7 usb_notify 12s booting_delay."
+  battery_telemetry:
+    status: "supported"
+    backend: "/sys/class/power_supply/battery"
+    notes: "Capacity and thermal telemetry readable via sysfs; secondary fuelgauge/charger nodes hidden in mount-android.sh."
+  audio:
+    status: "partial"
+    backend: "pulseaudio 14.2 + pulseaudio-modules-droid-jb2q + droid-hidl (CS47L91)"
+    notes: "Speaker/mic 880 Hz loopback verified (peak=16080, rms=5816.7); 3.5mm headset jack (event7) and ear-test pending physical presence."
+  bluetooth:
+    status: "partial"
+    backend: "herolte-bt-attach (BCM4359 UART /dev/ttySAC1 @ 3 Mbps) + bluez"
+    notes: "HCI scan verified; A2DP/HFP pairing and cold-boot service readiness pending. Kernel lacks CONFIG_BACKPORT_BT_HCIVHCI."
+  modem_ril:
+    status: "partial"
+    backend: "ofono 1.24 + ofono-ril-binder-plugin (/ril_0)"
+    notes: "Binder RIL connection verified (Revision G930FXXS8ETCA, Powered=true); no physical SIM present so voice/SMS/data untested."
+  sensors:
+    status: "partial"
+    backend: "sensorfwd + iio-sensor-proxy (20-wait-sensorfwd-hybris.conf)"
+    notes: "K6DS3TR accelerometer, TMD4904 light/proximity, and orientation verified; compass (magcoordinatealignfilter) and physical tilt pending."
+  physical_keys_power:
+    status: "partial"
+    backend: "gpio_keys / sec_touchkey + systemd-logind 10-mobile.conf"
+    notes: "Key codes and DPMS off/on verified; physical button presses and mem deep-sleep suspend/resume pending approval."
+  boot_shutdown_splash:
+    status: "partial"
+    backend: "pardus-splash (/dev/fb0 mmap + Wayland Layer::Overlay)"
+    notes: "Live guarded fb0 write and Wayland splash verified; cold-boot and poweroff execution pending reboot approval."
+  lock_screen:
+    status: "partial"
+    backend: "pardus-pure-shell Layer::Overlay + KeyboardMode::Exclusive + PAM (libpam.so.0)"
+    notes: "Real PAM authentication + rate-limiting + memory zeroization; compositor lacks ext-session-lock-v1 isolation."
+  camera:
+    status: "blocked"
+    backend: "99-exynos8890-fimc-lock.rules (0600 root:root)"
+    notes: "Intentionally blocked by udev workaround to prevent fimc-is2 VIDIOC_ENUMINPUT infinite kernel loop."
+  fingerprint:
+    status: "untested"
+    backend: "/dev/vfsspi (vendor biometrics HAL)"
+    notes: "Not integrated or tested."
+  nfc:
+    status: "untested"
+    backend: "none"
+    notes: "Not integrated or tested."
+  gps:
+    status: "untested"
+    backend: "vendor.samsung.hardware.gnss@1.0"
+    notes: "Overlay bind present in mount-android.sh; GNSS fix not tested."
+  notification_led:
+    status: "untested"
+    backend: "none"
+    notes: "Not integrated or tested."
+
+firmware:
+  overlay_dir_required: true
+  required_blobs:
+    - name: "herolte-vendor-img"
+      target_path: "/var/lib/lxc/android/vendor.img"
+      source: "UT_VENDOR_IMG (external Samsung Galaxy S7 / Halium-11 vendor image)"
+      optional: false
+    - name: "herolte-android-rootfs"
+      target_path: "/var/lib/lxc/android/android-rootfs.img"
+      source: "Droidian / Halium-11 adaptation-hybris android-rootfs.img"
+      optional: false
+    - name: "herolte-halium-overlay"
+      target_path: "/opt/halium-overlay"
+      source: "UT_HALIUM_OVERLAY_DIR (external Halium-11 herolte overlay tree)"
+      optional: false
+    - name: "bcm4359-semco-firmware"
+      target_path: "/android/vendor/firmware/bcm4359C0_semco.hcd"
+      source: "vendor.img /android/vendor/firmware"
+      optional: false
+    - name: "bcm4359-murata-firmware"
+      target_path: "/android/vendor/firmware/bcm4359C0_murata.hcd"
+      source: "vendor.img /android/vendor/firmware (alternate hardware revision)"
+      optional: true
+
+services:
+  systemd_enable:
+    - "ssh"
+    - "NetworkManager"
+    - "pardus-mobile"
+    - "pardus-boot-splash"
+    - "usb-tethering"
+    - "android-mount"
+    - "lxc@android"
+    - "herolte-bluetooth"
+    - "bluetooth"
+    - "ofono"
+  systemd_dropins:
+    - "/etc/systemd/system/phosh.service.d/99-pardus-user.conf"
+    - "/etc/systemd/system/android-mount.service.d/10-selinux.conf"
+    - "/etc/systemd/system/bluebinder.service.d/10-herolte-boot.conf"
+    - "/etc/systemd/system/iio-sensor-proxy.service.d/20-wait-sensorfwd-hybris.conf"
+    - "/etc/systemd/system/pardus-mobile.service.d/20-splash-shutdown.conf"
+    - "/etc/systemd/system/android-service@hwcomposer.service.d/10-herolte-name.conf"
+    - "/etc/systemd/system/usb-tethering.service.d/10-herolte-delay.conf"
+  udev_rules:
+    - "/etc/udev/rules.d/70-exynos8890.rules"
+    - "/etc/udev/rules.d/99-exynos8890-fimc-lock.rules"
