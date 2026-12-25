@@ -1,0 +1,11 @@
+trial_number,timestamp_utc,method,boot_completion_definition,system_config,kernel_s,userspace_s,graphical_target_s,total_s,failed_units,anomalies
+1,2026-12-25T15:21:35Z,ssh-reboot,systemd graphical.target reached + systemctl is-system-running,herolte-pardus23-3.18.140-g71309f857e27-dirty,2.720,24.795,24.477,27.516,0,herolte-bluetooth=activating
+2,2026-12-25T15:22:39Z,ssh-reboot,systemd graphical.target reached + systemctl is-system-running,herolte-pardus23-3.18.140-g71309f857e27-dirty,2.737,12.024,11.337,14.762,0,none
+3,2026-12-25T15:23:40Z,ssh-reboot,systemd graphical.target reached + systemctl is-system-running,herolte-pardus23-3.18.140-g71309f857e27-dirty,2.745,25.379,25.031,28.125,0,herolte-bluetooth=activating
+4,2026-12-25T15:24:43Z,ssh-reboot,systemd graphical.target reached + systemctl is-system-running,herolte-pardus23-3.18.140-g71309f857e27-dirty,2.695,24.950,24.630,27.646,0,herolte-bluetooth=activating
+5,2026-12-25T15:25:46Z,ssh-reboot,systemd graphical.target reached + systemctl is-system-running,herolte-pardus23-3.18.140-g71309f857e27-dirty,2.720,24.672,24.349,27.393,0,herolte-bluetooth=activating
+6,2026-12-25T15:26:50Z,ssh-reboot,systemd graphical.target reached + systemctl is-system-running,herolte-pardus23-3.18.140-g71309f857e27-dirty,2.766,24.589,24.245,27.356,0,herolte-bluetooth=activating
+7,2026-12-25T15:27:54Z,ssh-reboot,systemd graphical.target reached + systemctl is-system-running,herolte-pardus23-3.18.140-g71309f857e27-dirty,2.737,24.920,24.598,27.658,0,herolte-bluetooth=activating
+8,2026-12-25T15:28:58Z,ssh-reboot,systemd graphical.target reached + systemctl is-system-running,herolte-pardus23-3.18.140-g71309f857e27-dirty,2.773,24.644,24.325,27.417,0,herolte-bluetooth=activating
+9,2026-12-25T15:30:02Z,ssh-reboot,systemd graphical.target reached + systemctl is-system-running,herolte-pardus23-3.18.140-g71309f857e27-dirty,2.812,24.766,24.446,27.579,0,herolte-bluetooth=activating
+10,2026-12-25T15:31:06Z,ssh-reboot,systemd graphical.target reached + systemctl is-system-running,herolte-pardus23-3.18.140-g71309f857e27-dirty,2.733,24.700,24.380,27.433,0,herolte-bluetooth=activating

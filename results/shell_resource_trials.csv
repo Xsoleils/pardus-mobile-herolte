@@ -1,0 +1,16 @@
+trial_number,timestamp_utc,state,sample_duration_s,pid,vm_rss_kb,pss_kb,cpu_pct,soc_temp_c,notes
+1,2026-12-25T15:05:11Z,idle,10,3569,111656,86635,1.20,39.0,live idle trial 1 (10s window); pss_source=smaps; elapsed_s=10.03
+2,2026-12-25T15:05:28Z,idle,10,3569,111656,86636,1.30,39.0,live idle trial 2 (10s window); pss_source=smaps; elapsed_s=10.02
+3,2026-12-25T15:05:40Z,idle,10,3569,111656,86636,1.60,39.0,live idle trial 3 (10s window); pss_source=smaps; elapsed_s=10.03
+4,2026-12-25T15:05:52Z,idle,10,3569,111656,86636,1.40,39.0,live idle trial 4 (10s window); pss_source=smaps; elapsed_s=10.03
+5,2026-12-25T15:06:05Z,idle,10,3569,111656,86561,1.40,39.0,live idle trial 5 (10s window); pss_source=smaps; elapsed_s=10.02
+6,2026-12-25T15:22:39Z,idle,10,3570,172380,117241,9.19,45.0,post-boot-trial-1; pss_source=smaps
+7,2026-12-25T15:23:39Z,idle,10,3577,111628,86598,0.50,45.0,post-boot-trial-2; pss_source=smaps
+8,2026-12-25T15:24:43Z,idle,10,3574,111728,86527,0.30,45.0,post-boot-trial-3; pss_source=smaps
+9,2026-12-25T15:25:46Z,idle,10,3564,111740,86551,0.30,45.0,post-boot-trial-4; pss_source=smaps
+10,2026-12-25T15:26:50Z,idle,10,3573,111572,86541,0.80,45.0,post-boot-trial-5; pss_source=smaps
+11,2026-12-25T15:27:53Z,idle,10,3563,111500,86364,0.20,42.0,post-boot-trial-6; pss_source=smaps
+12,2026-12-25T15:28:58Z,idle,10,3576,111860,86019,1.20,48.0,post-boot-trial-7; pss_source=smaps
+13,2026-12-25T15:30:02Z,idle,10,3576,111700,86609,0.80,46.0,post-boot-trial-8; pss_source=smaps
+14,2026-12-25T15:31:06Z,idle,10,3566,111520,86385,0.40,46.0,post-boot-trial-9; pss_source=smaps
+15,2026-12-25T15:32:09Z,idle,10,3568,112172,80197,0.40,48.0,post-boot-trial-10; pss_source=smaps
