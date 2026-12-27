@@ -10,17 +10,22 @@ use gtk4::{
 use pardus_pure_core::system::{
     collect_status, get_brightness_percent, set_brightness_percent, toggle_bluetooth, toggle_wifi,
 };
-use pardus_pure_core::theme::APP_GTK4_CSS;
+use pardus_pure_core::theme::{APP_GTK4_CSS, RICING_PROTOTYPE_CSS};
 use std::process::{Command, Stdio};
 
 fn make_toggle_card(
     title: &str,
     subtitle: &str,
     active: bool,
+    use_ricing: bool,
+    status_class: Option<&str>,
     on_toggle: impl Fn(bool) + 'static,
 ) -> GtkBox {
     let card = GtkBox::new(Orientation::Horizontal, 12);
     card.add_css_class("pure-card");
+    if use_ricing {
+        card.add_css_class("ricing-card");
+    }
 
     let col = GtkBox::new(Orientation::Vertical, 3);
     col.set_hexpand(true);
@@ -30,6 +35,11 @@ fn make_toggle_card(
     let lbl_s = Label::new(Some(subtitle));
     lbl_s.set_xalign(0.0);
     lbl_s.add_css_class("pure-card-sub");
+    if use_ricing {
+        if let Some(cls) = status_class {
+            lbl_s.add_css_class(cls);
+        }
+    }
     col.append(&lbl_t);
     col.append(&lbl_s);
 
@@ -46,15 +56,28 @@ fn make_toggle_card(
     card
 }
 
-fn make_info_card(title: &str, value: &str) -> GtkBox {
+fn make_info_card(
+    title: &str,
+    value: &str,
+    use_ricing: bool,
+    status_class: Option<&str>,
+) -> GtkBox {
     let card = GtkBox::new(Orientation::Vertical, 4);
     card.add_css_class("pure-card");
+    if use_ricing {
+        card.add_css_class("ricing-card");
+    }
     let lbl_t = Label::new(Some(title));
     lbl_t.set_xalign(0.0);
     lbl_t.add_css_class("pure-card-sub");
     let lbl_v = Label::new(Some(value));
     lbl_v.set_xalign(0.0);
     lbl_v.add_css_class("pure-card-title");
+    if use_ricing {
+        if let Some(cls) = status_class {
+            lbl_v.add_css_class(cls);
+        }
+    }
     lbl_v.set_wrap(true);
     card.append(&lbl_t);
     card.append(&lbl_v);
@@ -63,7 +86,14 @@ fn make_info_card(title: &str, value: &str) -> GtkBox {
 
 fn build_ui(app: &Application) {
     let provider = CssProvider::new();
-    provider.load_from_data(APP_GTK4_CSS);
+    let use_ricing = std::env::var("PARDUS_PURE_THEME")
+        .map(|v| v.eq_ignore_ascii_case("ricing"))
+        .unwrap_or(false);
+    if use_ricing {
+        provider.load_from_data(&format!("{APP_GTK4_CSS}\n{RICING_PROTOTYPE_CSS}"));
+    } else {
+        provider.load_from_data(APP_GTK4_CSS);
+    }
     if let Some(display) = gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(
             &display,
@@ -74,10 +104,16 @@ fn build_ui(app: &Application) {
 
     let status = collect_status();
     let root = GtkBox::new(Orientation::Vertical, 0);
+    if use_ricing {
+        root.add_css_class("ricing-surface");
+    }
 
     // Header
     let hdr = GtkBox::new(Orientation::Horizontal, 8);
     hdr.add_css_class("pure-header");
+    if use_ricing {
+        hdr.add_css_class("ricing-panel");
+    }
     let title = Label::new(Some("Ayarlar"));
     title.add_css_class("pure-title");
     title.set_xalign(0.0);
@@ -95,15 +131,22 @@ fn build_ui(app: &Application) {
     net_page.set_margin_bottom(14);
     net_page.set_margin_start(14);
     net_page.set_margin_end(14);
-    let wifi_sub = if status.wifi_ssid.is_empty() {
-        "Bağlı değil".to_string()
-    } else {
+    let wifi_connected = !status.wifi_ssid.is_empty();
+    let wifi_sub = if wifi_connected {
         format!("Bağlı: {}", status.wifi_ssid)
+    } else {
+        "Bağlı değil".to_string()
     };
     net_page.append(&make_toggle_card(
         "Wi-Fi",
         &wifi_sub,
-        !status.wifi_ssid.is_empty(),
+        wifi_connected,
+        use_ricing,
+        Some(if wifi_connected {
+            "ricing-status-ok"
+        } else {
+            "ricing-status-warn"
+        }),
         toggle_wifi,
     ));
     net_page.append(&make_toggle_card(
@@ -114,9 +157,20 @@ fn build_ui(app: &Application) {
             "Kapalı"
         },
         status.bt_powered,
+        use_ricing,
+        Some(if status.bt_powered {
+            "ricing-status-ok"
+        } else {
+            "ricing-status-warn"
+        }),
         toggle_bluetooth,
     ));
-    net_page.append(&make_info_card("USB Ağ (RNDIS)", "10.15.19.82 / 24"));
+    net_page.append(&make_info_card(
+        "USB Ağ (RNDIS)",
+        "10.15.19.82 / 24",
+        use_ricing,
+        Some("ricing-status-info"),
+    ));
     let net_scroll = ScrolledWindow::new();
     net_scroll.set_child(Some(&net_page));
     stack.add_named(&net_scroll, Some("ag"));
@@ -130,6 +184,9 @@ fn build_ui(app: &Application) {
 
     let br_card = GtkBox::new(Orientation::Vertical, 8);
     br_card.add_css_class("pure-card");
+    if use_ricing {
+        br_card.add_css_class("ricing-card");
+    }
     let br_lbl = Label::new(Some("Ekran Parlaklığı"));
     br_lbl.set_xalign(0.0);
     br_lbl.add_css_class("pure-card-title");
@@ -143,10 +200,18 @@ fn build_ui(app: &Application) {
     disp_page.append(&make_info_card(
         "Ekran & GPU",
         "1440×2560 AMOLED • ARM Mali-T880 (60 Hz)",
+        use_ricing,
+        Some("ricing-status-info"),
     ));
     disp_page.append(&make_info_card(
         "Tema",
-        "Pardus Pure — Obsidyen & Altın (#F5A623)",
+        if use_ricing {
+            "Pardus Ricing Prototype — Matte Slate & Rose (#8C646B)"
+        } else {
+            "Pardus Pure — Obsidyen & Altın (#F5A623)"
+        },
+        use_ricing,
+        Some("ricing-status-info"),
     ));
     let disp_scroll = ScrolledWindow::new();
     disp_scroll.set_child(Some(&disp_page));
@@ -160,6 +225,9 @@ fn build_ui(app: &Application) {
     audio_page.set_margin_end(14);
     let vol_card = GtkBox::new(Orientation::Vertical, 8);
     vol_card.add_css_class("pure-card");
+    if use_ricing {
+        vol_card.add_css_class("ricing-card");
+    }
     let vol_lbl = Label::new(Some("Medya Sesi"));
     vol_lbl.set_xalign(0.0);
     vol_lbl.add_css_class("pure-card-title");
@@ -184,6 +252,8 @@ fn build_ui(app: &Application) {
         "Sessiz Mod",
         "Tüm ses çıkışlarını sustur",
         false,
+        use_ricing,
+        Some("ricing-status-info"),
         |mute| {
             let arg = if mute { "1" } else { "0" };
             let _ = Command::new("pactl")
@@ -206,14 +276,20 @@ fn build_ui(app: &Application) {
     sys_page.append(&make_info_card(
         "İşletim Sistemi",
         "Pardus GNU/Linux 23 (yirmiuc) Mobile — Pure Rust",
+        use_ricing,
+        Some("ricing-status-info"),
     ));
     sys_page.append(&make_info_card(
         "Cihaz",
         &pardus_pure_core::system::read_device_label(),
+        use_ricing,
+        Some("ricing-status-info"),
     ));
     sys_page.append(&make_info_card(
         "Çekirdek",
         &pardus_pure_core::system::read_kernel_release(),
+        use_ricing,
+        Some("ricing-status-info"),
     ));
     sys_page.append(&make_info_card(
         "Bluetooth Adaptörü",
@@ -224,6 +300,12 @@ fn build_ui(app: &Application) {
         } else {
             "Adaptör algılanmadı"
         },
+        use_ricing,
+        Some(if status.bt_powered {
+            "ricing-status-ok"
+        } else {
+            "ricing-status-warn"
+        }),
     ));
     sys_page.append(&make_info_card(
         "Pil & Sıcaklık",
@@ -237,6 +319,8 @@ fn build_ui(app: &Application) {
             },
             status.soc_temp_c
         ),
+        use_ricing,
+        Some("ricing-status-info"),
     ));
     let sys_scroll = ScrolledWindow::new();
     sys_scroll.set_child(Some(&sys_page));
@@ -248,6 +332,9 @@ fn build_ui(app: &Application) {
     let tabbar = GtkBox::new(Orientation::Horizontal, 6);
     tabbar.set_homogeneous(true);
     tabbar.add_css_class("pure-tabbar");
+    if use_ricing {
+        tabbar.add_css_class("ricing-panel");
+    }
 
     let tabs = [
         ("ag", "Ağ"),
@@ -261,6 +348,9 @@ fn build_ui(app: &Application) {
         b.add_css_class("pure-tab-btn");
         if id == "ag" {
             b.add_css_class("active");
+            if use_ricing {
+                b.add_css_class("ricing-accent");
+            }
         }
         tabbar.append(&b);
         tab_btns.push((id, b));
@@ -275,8 +365,14 @@ fn build_ui(app: &Application) {
             st.set_visible_child_name(&target);
             for ob in &others {
                 ob.remove_css_class("active");
+                if use_ricing {
+                    ob.remove_css_class("ricing-accent");
+                }
             }
             clicked.add_css_class("active");
+            if use_ricing {
+                clicked.add_css_class("ricing-accent");
+            }
         });
     }
 
@@ -290,6 +386,9 @@ fn build_ui(app: &Application) {
         .default_height(780)
         .child(&root)
         .build();
+    if use_ricing {
+        win.add_css_class("ricing-surface");
+    }
     win.present();
 }
 
