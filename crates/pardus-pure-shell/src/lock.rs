@@ -9,8 +9,8 @@ use gtk::prelude::*;
 use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use pardus_pure_core::auth::{
-    current_username, AuthBackend, AuthOutcome, LinuxPamBackend, LockController, SecretBuffer,
-    UnlockDecision,
+    current_username, default_lock_state_path, AuthBackend, AuthOutcome, LinuxPamBackend,
+    LockController, SecretBuffer, UnlockDecision,
 };
 use pardus_pure_core::icons::{lock_emblem_svg, wallpaper_svg};
 use pardus_pure_core::system::set_osk_visible;
@@ -269,7 +269,10 @@ pub fn build_lock(state: &Rc<RefCell<ShellState>>) -> LockUi {
     win.add(&overlay);
 
     let backend = Arc::new(LinuxPamBackend::new());
-    let controller = Rc::new(RefCell::new(LockController::new(Arc::clone(&backend))));
+    let controller = Rc::new(RefCell::new(LockController::new_with_persistence(
+        Arc::clone(&backend),
+        default_lock_state_path(),
+    )));
     let current_y = Rc::new(Cell::new(0));
     let anim_src: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
     let auth_in_flight = Rc::new(Cell::new(false));

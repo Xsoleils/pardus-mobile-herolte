@@ -2,6 +2,58 @@ use chrono::{Datelike, Local, Timelike};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const RADIO_CACHE_TTL: Duration = Duration::from_secs(15);
+
+struct RadioCache {
+    updated_at: Instant,
+    wifi_ssid: String,
+    bt_powered: bool,
+}
+
+fn radio_cache() -> &'static Mutex<Option<RadioCache>> {
+    static CACHE: OnceLock<Mutex<Option<RadioCache>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+pub fn invalidate_radio_cache() {
+    if let Ok(mut guard) = radio_cache().lock() {
+        *guard = None;
+    }
+}
+
+pub fn read_device_label_from(profile_path: &Path, dt_model_path: &Path) -> String {
+    if let Ok(raw) = fs::read_to_string(profile_path) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(dt_model_path) {
+        let cleaned = raw.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+        if !cleaned.is_empty() {
+            return cleaned.to_string();
+        }
+    }
+    "Pardus Mobile ARM64".to_string()
+}
+
+pub fn read_device_label() -> String {
+    read_device_label_from(
+        Path::new("/etc/pardus-mobile/device-profile"),
+        Path::new("/proc/device-tree/model"),
+    )
+}
+
+pub fn read_kernel_release() -> String {
+    fs::read_to_string("/proc/sys/kernel/osrelease")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
 
 const TR_DAYS: [&str; 7] = [
     "Pazartesi",
@@ -147,6 +199,32 @@ pub fn read_bt_powered() -> bool {
 pub fn collect_status() -> SystemStatus {
     let now = Local::now();
     let (battery_pct, battery_charging) = read_battery();
+    let (wifi_ssid, bt_powered) = {
+        let now_mono = Instant::now();
+        let cached = radio_cache().lock().ok().and_then(|guard| {
+            guard.as_ref().and_then(|entry| {
+                if now_mono.duration_since(entry.updated_at) < RADIO_CACHE_TTL {
+                    Some((entry.wifi_ssid.clone(), entry.bt_powered))
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(pair) = cached {
+            pair
+        } else {
+            let ssid = read_wifi_ssid();
+            let bt = read_bt_powered();
+            if let Ok(mut guard) = radio_cache().lock() {
+                *guard = Some(RadioCache {
+                    updated_at: now_mono,
+                    wifi_ssid: ssid.clone(),
+                    bt_powered: bt,
+                });
+            }
+            (ssid, bt)
+        }
+    };
     SystemStatus {
         hour: format!("{:02}", now.hour()),
         minute: format!("{:02}", now.minute()),
@@ -157,8 +235,8 @@ pub fn collect_status() -> SystemStatus {
         ),
         battery_pct,
         battery_charging,
-        wifi_ssid: read_wifi_ssid(),
-        bt_powered: read_bt_powered(),
+        wifi_ssid,
+        bt_powered,
         soc_temp_c: read_soc_temp_c(),
     }
 }
@@ -259,6 +337,7 @@ pub fn toggle_osk() {
 }
 
 pub fn toggle_wifi(enable: bool) {
+    invalidate_radio_cache();
     let state = if enable { "on" } else { "off" };
     let mut cmd = Command::new("nmcli");
     cmd.args(["radio", "wifi", state]);
@@ -266,6 +345,7 @@ pub fn toggle_wifi(enable: bool) {
 }
 
 pub fn toggle_bluetooth(enable: bool) {
+    invalidate_radio_cache();
     let state = if enable { "on" } else { "off" };
     let mut cmd = Command::new("bluetoothctl");
     cmd.args(["power", state]);
@@ -327,5 +407,22 @@ mod tests {
         let temp = read_soc_temp_from_dir(&dir);
         let _ = fs::remove_dir_all(&dir);
         assert!((temp - 44.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn device_label_prefers_profile_file_then_dt_model() {
+        let dir = std::env::temp_dir().join("pardus_pure_dev_label");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let prof = dir.join("device-profile");
+        let dt = dir.join("model");
+        fs::write(&dt, "Samsung Galaxy S7 (herolte)\0").unwrap();
+        assert_eq!(
+            read_device_label_from(&prof, &dt),
+            "Samsung Galaxy S7 (herolte)"
+        );
+        fs::write(&prof, "samsung/herolte\n").unwrap();
+        assert_eq!(read_device_label_from(&prof, &dt), "samsung/herolte");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

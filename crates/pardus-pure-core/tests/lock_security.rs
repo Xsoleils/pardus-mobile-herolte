@@ -577,3 +577,54 @@ fn r2_8_shell_lock_ui_has_no_unauthenticated_bypass_and_documents_compositor_lim
         "lock.rs must honestly document that phoc/wlroots lacks ext-session-lock-v1"
     );
 }
+
+#[test]
+fn r2_9_persisted_lockout_survives_controller_restart_and_recovers_corrupt_file() {
+    let state_path = std::env::temp_dir().join("pardus_pure_lock_persist_test_state");
+    let _ = std::fs::remove_file(&state_path);
+
+    let now = Instant::now();
+    {
+        let mut ctrl = LockController::new_with_persistence(
+            MockAuthBackend::matching("pardus", b"real-pass"),
+            state_path.clone(),
+        );
+        for _ in 0..4 {
+            let mut bad = SecretBuffer::from_slice(b"wrong");
+            let _ = ctrl.submit("pardus", &mut bad, now);
+        }
+        assert_eq!(ctrl.failed_attempts(), 4);
+        assert!(ctrl.remaining_cooldown_secs(now) > 0);
+    }
+
+    // Simulate shell restart: new controller must restore failed_attempts and active cooldown.
+    let mut restarted = LockController::new_with_persistence(
+        MockAuthBackend::matching("pardus", b"real-pass"),
+        state_path.clone(),
+    );
+    assert_eq!(restarted.failed_attempts(), 4);
+    assert!(restarted.remaining_cooldown_secs(Instant::now()) > 0);
+
+    // After cooldown expires, valid login must unlock and reset persisted counter to 0.
+    let after_cd = Instant::now() + Duration::from_secs(35);
+    let mut good = SecretBuffer::from_slice(b"real-pass");
+    assert_eq!(
+        restarted.submit("pardus", &mut good, after_cd),
+        UnlockDecision::Unlocked
+    );
+    let after_reset = LockController::new_with_persistence(
+        MockAuthBackend::matching("pardus", b"real-pass"),
+        state_path.clone(),
+    );
+    assert_eq!(after_reset.failed_attempts(), 0);
+
+    // Corrupt file must never panic or cause permanent DoS.
+    std::fs::write(&state_path, "not-valid-data!!!\n").unwrap();
+    let recovered = LockController::new_with_persistence(
+        MockAuthBackend::matching("pardus", b"real-pass"),
+        state_path.clone(),
+    );
+    assert_eq!(recovered.failed_attempts(), 0);
+    assert_eq!(recovered.remaining_cooldown_secs(Instant::now()), 0);
+    let _ = std::fs::remove_file(&state_path);
+}

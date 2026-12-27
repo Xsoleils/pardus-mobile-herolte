@@ -209,7 +209,21 @@ fn build_ui(app: &Application) {
     ));
     sys_page.append(&make_info_card(
         "Cihaz",
-        "Samsung Galaxy S7 (SM-G930F / herolte)",
+        &pardus_pure_core::system::read_device_label(),
+    ));
+    sys_page.append(&make_info_card(
+        "Çekirdek",
+        &pardus_pure_core::system::read_kernel_release(),
+    ));
+    sys_page.append(&make_info_card(
+        "Bluetooth Adaptörü",
+        if status.bt_powered {
+            "Etkin (hci0)"
+        } else if std::path::Path::new("/sys/class/bluetooth/hci0").exists() {
+            "Kapalı (hci0 mevcut)"
+        } else {
+            "Adaptör algılanmadı"
+        },
     ));
     sys_page.append(&make_info_card(
         "Pil & Sıcaklık",

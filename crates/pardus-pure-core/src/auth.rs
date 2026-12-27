@@ -3,9 +3,13 @@
 
 use std::ffi::{CStr, CString};
 use std::fmt;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{compiler_fence, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use libc::{c_char, c_int, c_void};
 
@@ -630,13 +634,87 @@ pub enum UnlockDecision {
     },
 }
 
+/// Returns the default per-user lock state file path for persisting failed attempt counters.
+pub fn default_lock_state_path() -> PathBuf {
+    if let Ok(state_home) = std::env::var("XDG_STATE_HOME") {
+        let trimmed = state_home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("pardus-pure/lock_state");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join(".local/state/pardus-pure/lock_state");
+        }
+    }
+    PathBuf::from("/tmp/pardus-pure-lock-state")
+}
+
+fn current_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn load_persisted_lock_state(path: &Path, now: Instant) -> (u32, Option<Instant>) {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return (0, None);
+    };
+    let mut parts = raw.trim().split(':');
+    let Some(attempts) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+        return (0, None);
+    };
+    let until_unix = parts
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    let now_unix = current_unix_secs();
+    let max_cap = 30u64;
+    let cooldown_until = if until_unix > now_unix {
+        let rem = (until_unix - now_unix).min(max_cap);
+        Some(now + Duration::from_secs(rem))
+    } else {
+        None
+    };
+    (attempts, cooldown_until)
+}
+
+fn save_persisted_lock_state(path: &Path, failed_attempts: u32, cooldown_secs: u64) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let until_unix = if cooldown_secs > 0 {
+        current_unix_secs().saturating_add(cooldown_secs.min(30))
+    } else {
+        0
+    };
+    let payload = format!("{failed_attempts}:{until_unix}\n");
+    let tmp_path = path.with_extension("tmp");
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp_path)
+    {
+        if file.write_all(payload.as_bytes()).is_ok() {
+            let _ = file.sync_all();
+            let _ = fs::rename(&tmp_path, path);
+        }
+    }
+}
+
 /// Pure-Rust lock state machine with bounded exponential-step cooldowns
-/// (1-3 -> 0s, 4-5 -> 5s, 6-7 -> 15s, >=8 -> 30s cap; never permanent DoS).
+/// (1-3 -> 0s, 4-5 -> 5s, 6-7 -> 15s, >=8 -> 30s cap; never permanent DoS)
+/// and optional atomic file persistence across shell restarts.
 pub struct LockController<B: AuthBackend> {
     backend: B,
     is_locked: bool,
     failed_attempts: u32,
     cooldown_until: Option<Instant>,
+    state_path: Option<PathBuf>,
 }
 
 impl<B: AuthBackend> LockController<B> {
@@ -647,6 +725,20 @@ impl<B: AuthBackend> LockController<B> {
             is_locked: true,
             failed_attempts: 0,
             cooldown_until: None,
+            state_path: None,
+        }
+    }
+
+    /// Creates a locked `LockController` backed by atomic `0600` file persistence.
+    pub fn new_with_persistence(backend: B, state_path: PathBuf) -> Self {
+        let (failed_attempts, cooldown_until) =
+            load_persisted_lock_state(&state_path, Instant::now());
+        Self {
+            backend,
+            is_locked: true,
+            failed_attempts,
+            cooldown_until,
+            state_path: Some(state_path),
         }
     }
 
@@ -657,6 +749,7 @@ impl<B: AuthBackend> LockController<B> {
             is_locked: false,
             failed_attempts: 0,
             cooldown_until: None,
+            state_path: None,
         }
     }
 
@@ -728,6 +821,9 @@ impl<B: AuthBackend> LockController<B> {
                 self.is_locked = false;
                 self.failed_attempts = 0;
                 self.cooldown_until = None;
+                if let Some(ref path) = self.state_path {
+                    save_persisted_lock_state(path, 0, 0);
+                }
                 UnlockDecision::Unlocked
             }
             AuthOutcome::EmptyCredentials => {
@@ -746,6 +842,9 @@ impl<B: AuthBackend> LockController<B> {
                 } else {
                     None
                 };
+                if let Some(ref path) = self.state_path {
+                    save_persisted_lock_state(path, self.failed_attempts, cooldown_secs);
+                }
                 UnlockDecision::Denied {
                     outcome: AuthOutcome::InvalidCredentials,
                     cooldown_secs,

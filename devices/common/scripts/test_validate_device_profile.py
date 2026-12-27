@@ -102,6 +102,30 @@ class DeviceProfileValidatorTests(unittest.TestCase):
         d["boot"]["adaptation"] = "mainline-virt"
         self.assertEqual(self._validate(d), [])
 
+    def test_render_build_manifest_reproducible_with_source_date_epoch(self) -> None:
+        import json
+        import os
+        import subprocess
+
+        env = os.environ.copy()
+        env["SOURCE_DATE_EPOCH"] = "1700000000"
+        cmd = [
+            sys.executable,
+            str(SCRIPT_DIR / "render-build-manifest.py"),
+            "--profile",
+            str(HEROLTE_YAML),
+            "--git-commit",
+            "deadbeef1234",
+            "--dry-run",
+        ]
+        out1 = subprocess.check_output(cmd, env=env, text=True)
+        out2 = subprocess.check_output(cmd, env=env, text=True)
+        self.assertEqual(out1, out2)
+        parsed = json.loads(out1)
+        self.assertEqual(parsed["build_timestamp_utc"], "2023-11-14T22:13:20Z")
+        self.assertEqual(len(parsed["profile_sha256"]), 64)
+        self.assertEqual(len(parsed["schema_sha256"]), 64)
+
 
 if __name__ == "__main__":
     unittest.main()

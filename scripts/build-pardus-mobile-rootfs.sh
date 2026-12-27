@@ -86,6 +86,7 @@ VALIDATOR_SCRIPT="$REPO_ROOT/devices/common/scripts/validate-device-profile.py"
 MANIFEST_SCRIPT="$REPO_ROOT/devices/common/scripts/render-build-manifest.py"
 HEROLTE_BT_ATTACH_SRC="$REPO_ROOT/devices/samsung/herolte/services/herolte-bt-attach.py"
 HEROLTE_BT_SERVICE_SRC="$REPO_ROOT/devices/samsung/herolte/services/herolte-bluetooth.service"
+HEROLTE_BT_DROPIN_SRC="$REPO_ROOT/devices/samsung/herolte/services/10-herolte-requires-attach.conf"
 
 echo "=== [0/6] Validating device profile ($DEVICE_PROFILE) ==="
 if ! command -v python3 >/dev/null 2>&1; then
@@ -234,10 +235,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
+install -d -m 0755 "$ROOTFS/etc/pardus-mobile"
+printf '%s\n' "$DEVICE_PROFILE" > "$ROOTFS/etc/pardus-mobile/device-profile"
 if [ "$DEVICE_PROFILE" = "samsung/herolte" ]; then
-    install -d -m 0755 "$ROOTFS/usr/local/bin" "$ROOTFS/etc/systemd/system"
+    install -d -m 0755 "$ROOTFS/usr/local/bin" "$ROOTFS/etc/systemd/system" "$ROOTFS/etc/systemd/system/bluetooth.service.d"
     install -m 0755 -o 0 -g 0 "$HEROLTE_BT_ATTACH_SRC" "$ROOTFS/usr/local/bin/herolte-bt-attach"
     install -m 0644 -o 0 -g 0 "$HEROLTE_BT_SERVICE_SRC" "$ROOTFS/etc/systemd/system/herolte-bluetooth.service"
+    install -m 0644 -o 0 -g 0 "$HEROLTE_BT_DROPIN_SRC" "$ROOTFS/etc/systemd/system/bluetooth.service.d/10-herolte-requires-attach.conf"
 fi
 
 echo "=== [4/6] Installing Pardus 23 base, Halium-11 (Droidian bookworm), Phosh & herolte fixes ==="

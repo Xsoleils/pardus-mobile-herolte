@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -43,6 +45,21 @@ def _detect_git_commit(repo_root: Path) -> str:
         return "unknown"
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    h.update(path.read_bytes())
+    return h.hexdigest()
+
+
+def _resolve_timestamp_utc(override: str) -> str:
+    if override.strip():
+        return override.strip()
+    epoch_raw = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
+    if epoch_raw.isdigit():
+        return datetime.fromtimestamp(int(epoch_raw), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def build_manifest_payload(
     profile: dict[str, Any],
     *,
@@ -51,6 +68,8 @@ def build_manifest_payload(
     dry_run: bool,
     installed_rust_binaries: list[str],
     missing_firmware: list[str],
+    profile_sha256: str = "",
+    schema_sha256: str = "",
 ) -> dict[str, Any]:
     features = profile.get("features", {})
     unsupported_features: list[dict[str, str]] = []
@@ -67,7 +86,7 @@ def build_manifest_payload(
             )
 
     dev = profile["device"]
-    return {
+    payload: dict[str, Any] = {
         "profile_id": dev["id"],
         "schema_version": profile["schema_version"],
         "arch": dev["arch"],
@@ -79,6 +98,11 @@ def build_manifest_payload(
         "missing_firmware": list(missing_firmware),
         "unsupported_features": unsupported_features,
     }
+    if profile_sha256:
+        payload["profile_sha256"] = profile_sha256
+    if schema_sha256:
+        payload["schema_sha256"] = schema_sha256
+    return payload
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -149,7 +173,8 @@ def main(argv: list[str] | None = None) -> int:
 
     repo_root = Path(__file__).resolve().parents[3]
     git_commit = args.git_commit.strip() or _detect_git_commit(repo_root)
-    ts_utc = args.timestamp_utc.strip() or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ts_utc = _resolve_timestamp_utc(args.timestamp_utc)
+    schema_path = _VALIDATOR_MOD.SCHEMA_PATH
 
     payload = build_manifest_payload(
         profile,
@@ -158,6 +183,8 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         installed_rust_binaries=[b for b in args.installed_rust_binary if b],
         missing_firmware=[f for f in args.missing_firmware if f],
+        profile_sha256=_sha256_file(args.profile),
+        schema_sha256=_sha256_file(schema_path) if schema_path.is_file() else "",
     )
     rendered = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
 
