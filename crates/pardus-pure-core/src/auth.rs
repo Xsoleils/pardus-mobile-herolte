@@ -694,11 +694,12 @@ fn save_persisted_lock_state(path: &Path, failed_attempts: u32, cooldown_secs: u
         0
     };
     let payload = format!("{failed_attempts}:{until_unix}\n");
-    let tmp_path = path.with_extension("tmp");
+    let tmp_path = path.with_extension(format!("tmp.{}", std::process::id()));
+    let _ = fs::remove_file(&tmp_path);
     match OpenOptions::new()
-        .create(true)
+        .create_new(true)
         .write(true)
-        .truncate(true)
+        .custom_flags(libc::O_NOFOLLOW)
         .mode(0o600)
         .open(&tmp_path)
     {
@@ -713,10 +714,12 @@ fn save_persisted_lock_state(path: &Path, failed_attempts: u32, cooldown_secs: u
                 .and_then(|()| file.sync_all())
             {
                 eprintln!("pardus-pure-auth: failed to write lock state {tmp_path:?}: {err}");
+                let _ = fs::remove_file(&tmp_path);
                 return;
             }
             if let Err(err) = fs::rename(&tmp_path, path) {
                 eprintln!("pardus-pure-auth: failed to rename {tmp_path:?} -> {path:?}: {err}");
+                let _ = fs::remove_file(&tmp_path);
             }
         }
         Err(err) => {
