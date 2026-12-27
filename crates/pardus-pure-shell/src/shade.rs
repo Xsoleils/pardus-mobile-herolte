@@ -8,8 +8,8 @@ use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use pardus_pure_core::apps::DOCK_APPS;
 use pardus_pure_core::system::{
-    get_brightness_percent, read_battery, read_bt_powered, read_wifi_enabled,
-    set_brightness_percent, take_screenshot, toggle_bluetooth, toggle_wifi,
+    get_brightness_percent, read_battery, request_radio_health_async, set_brightness_percent,
+    take_screenshot, toggle_bluetooth_async, toggle_wifi_async, RadioHealth,
 };
 
 use crate::{init_layer, logical_display_size, make_rgba_window, ShellState};
@@ -33,6 +33,109 @@ pub struct ShadeUi {
     br_scale: gtk::Scale,
     lbl_br_pct: gtk::Label,
     syncing_br: Rc<Cell<bool>>,
+    sync_gen: Rc<Cell<u64>>,
+    wifi_gen: Rc<Cell<u64>>,
+    bt_gen: Rc<Cell<u64>>,
+}
+
+struct ShadeAsyncTarget {
+    sync_gen: Rc<Cell<u64>>,
+    wifi_gen: Rc<Cell<u64>>,
+    bt_gen: Rc<Cell<u64>>,
+    btn_wifi: gtk::Button,
+    btn_bt: gtk::Button,
+    state: Rc<RefCell<ShellState>>,
+}
+
+thread_local! {
+    static SHADE_ASYNC_TARGET: RefCell<Option<ShadeAsyncTarget>> = const { RefCell::new(None) };
+}
+
+enum ShadeAsyncMsg {
+    Sync {
+        seq: u64,
+        wifi_gen_snap: u64,
+        bt_gen_snap: u64,
+        health: RadioHealth,
+    },
+    WifiToggle {
+        seq: u64,
+        next: bool,
+        res: Result<(), String>,
+    },
+    BtToggle {
+        seq: u64,
+        next: bool,
+        res: Result<(), String>,
+    },
+}
+
+fn dispatch_shade_async(msg: ShadeAsyncMsg) {
+    crate::post_to_gtk_main(move || {
+        SHADE_ASYNC_TARGET.with(|cell| {
+            let borrow = cell.borrow();
+            let Some(t) = borrow.as_ref() else {
+                return;
+            };
+            match msg {
+                ShadeAsyncMsg::Sync {
+                    seq,
+                    wifi_gen_snap,
+                    bt_gen_snap,
+                    health,
+                } => {
+                    if t.sync_gen.get() == seq {
+                        if t.wifi_gen.get() == wifi_gen_snap {
+                            match &health.wifi_enabled {
+                                Ok(w) => {
+                                    t.state.borrow_mut().wifi_on = *w;
+                                    set_active_class(&t.btn_wifi, *w);
+                                    t.btn_wifi.set_tooltip_text(None);
+                                }
+                                Err(err_msg) => {
+                                    t.btn_wifi.set_tooltip_text(Some(err_msg.as_str()));
+                                }
+                            }
+                        }
+                        if t.bt_gen.get() == bt_gen_snap {
+                            match &health.bt_powered {
+                                Ok(b) => {
+                                    t.state.borrow_mut().bt_on = *b;
+                                    set_active_class(&t.btn_bt, *b);
+                                    t.btn_bt.set_tooltip_text(None);
+                                }
+                                Err(err_msg) => {
+                                    t.btn_bt.set_tooltip_text(Some(err_msg.as_str()));
+                                }
+                            }
+                        }
+                    }
+                }
+                ShadeAsyncMsg::WifiToggle { seq, next, res } => {
+                    if t.wifi_gen.get() == seq {
+                        if let Err(err_msg) = res {
+                            t.state.borrow_mut().wifi_on = !next;
+                            set_active_class(&t.btn_wifi, !next);
+                            t.btn_wifi.set_tooltip_text(Some(err_msg.as_str()));
+                        } else {
+                            t.btn_wifi.set_tooltip_text(None);
+                        }
+                    }
+                }
+                ShadeAsyncMsg::BtToggle { seq, next, res } => {
+                    if t.bt_gen.get() == seq {
+                        if let Err(err_msg) = res {
+                            t.state.borrow_mut().bt_on = !next;
+                            set_active_class(&t.btn_bt, !next);
+                            t.btn_bt.set_tooltip_text(Some(err_msg.as_str()));
+                        } else {
+                            t.btn_bt.set_tooltip_text(None);
+                        }
+                    }
+                }
+            }
+        });
+    });
 }
 
 fn make_qs_tile(icon_name: &str, label_text: &str) -> (gtk::Box, gtk::Button) {
@@ -73,20 +176,29 @@ impl ShadeUi {
     }
 
     pub fn sync_state(&self, state: &Rc<RefCell<ShellState>>) {
-        let wifi_on = read_wifi_enabled();
-        let bt_on = read_bt_powered();
         let br = get_brightness_percent();
         let (bat_pct, charging) = read_battery();
-        let night = {
-            let mut s = state.borrow_mut();
-            s.wifi_on = wifi_on;
-            s.bt_on = bt_on;
-            s.night_enabled
+        let (cached_wifi, cached_bt, night) = {
+            let s = state.borrow();
+            (s.wifi_on, s.bt_on, s.night_enabled)
         };
 
-        set_active_class(&self.btn_wifi, wifi_on);
-        set_active_class(&self.btn_bt, bt_on);
+        set_active_class(&self.btn_wifi, cached_wifi);
+        set_active_class(&self.btn_bt, cached_bt);
         set_active_class(&self.btn_night, night);
+
+        let seq = self.sync_gen.get().wrapping_add(1);
+        self.sync_gen.set(seq);
+        let wifi_gen_snap = self.wifi_gen.get();
+        let bt_gen_snap = self.bt_gen.get();
+        request_radio_health_async(move |health| {
+            dispatch_shade_async(ShadeAsyncMsg::Sync {
+                seq,
+                wifi_gen_snap,
+                bt_gen_snap,
+                health,
+            });
+        });
 
         let now = glib::DateTime::now_local();
         if let Ok(dt) = now {
@@ -326,36 +438,58 @@ pub fn build_shade(
     let q_row2 = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     q_row2.set_homogeneous(true);
 
+    let sync_gen = Rc::new(Cell::new(0u64));
+    let wifi_gen = Rc::new(Cell::new(0u64));
+    let bt_gen = Rc::new(Cell::new(0u64));
+
     let (wifi_col, btn_wifi) = make_qs_tile("network-wireless-symbolic", "Wi-Fi");
     {
         let st = Rc::clone(state);
+        let wg = Rc::clone(&wifi_gen);
         btn_wifi.connect_clicked(move |b| {
             let next = {
                 let mut s = st.borrow_mut();
                 s.wifi_on = !s.wifi_on;
                 s.wifi_on
             };
-            toggle_wifi(next);
             set_active_class(b, next);
+            let seq = wg.get().wrapping_add(1);
+            wg.set(seq);
+            toggle_wifi_async(next, move |res| {
+                dispatch_shade_async(ShadeAsyncMsg::WifiToggle { seq, next, res });
+            });
         });
     }
 
     let (bt_col, btn_bt) = make_qs_tile("bluetooth-active-symbolic", "Bluetooth");
     {
         let st = Rc::clone(state);
+        let bg = Rc::clone(&bt_gen);
         btn_bt.connect_clicked(move |b| {
-            let current = read_bt_powered();
-            let next = !current;
-            toggle_bluetooth(next);
-            let b_c = b.clone();
-            let st_c = Rc::clone(&st);
-            glib::timeout_add_local_once(Duration::from_millis(220), move || {
-                let actual = read_bt_powered();
-                st_c.borrow_mut().bt_on = actual;
-                set_active_class(&b_c, actual);
+            let next = {
+                let mut s = st.borrow_mut();
+                s.bt_on = !s.bt_on;
+                s.bt_on
+            };
+            set_active_class(b, next);
+            let seq = bg.get().wrapping_add(1);
+            bg.set(seq);
+            toggle_bluetooth_async(next, move |res| {
+                dispatch_shade_async(ShadeAsyncMsg::BtToggle { seq, next, res });
             });
         });
     }
+
+    SHADE_ASYNC_TARGET.with(|cell| {
+        *cell.borrow_mut() = Some(ShadeAsyncTarget {
+            sync_gen: Rc::clone(&sync_gen),
+            wifi_gen: Rc::clone(&wifi_gen),
+            bt_gen: Rc::clone(&bt_gen),
+            btn_wifi: btn_wifi.clone(),
+            btn_bt: btn_bt.clone(),
+            state: Rc::clone(state),
+        });
+    });
 
     let (night_col, btn_night) = make_qs_tile("night-light-symbolic", "Gece Işığı");
     {
@@ -555,6 +689,9 @@ pub fn build_shade(
         br_scale,
         lbl_br_pct,
         syncing_br,
+        sync_gen,
+        wifi_gen,
+        bt_gen,
     };
     ui.sync_state(state);
     ui

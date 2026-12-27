@@ -2,26 +2,142 @@ use chrono::{Datelike, Local, Timelike};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+#[cfg(not(feature = "zbus-backend"))]
+use std::sync::Mutex;
+use std::sync::OnceLock;
+#[cfg(feature = "zbus-backend")]
+use std::sync::{Arc, Mutex as StdMutex};
+#[cfg(not(feature = "zbus-backend"))]
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BusServiceAvailability {
+    Available,
+    Degraded,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RadioHealth {
+    pub wifi_enabled: Result<bool, String>,
+    pub wifi_ssid: Result<String, String>,
+    pub bt_powered: Result<bool, String>,
+    pub last_error_code: Option<String>,
+    pub last_error_user_message: Option<String>,
+    pub is_cached: bool,
+    pub cache_age_ms: Option<u64>,
+    pub availability: BusServiceAvailability,
+}
+
+#[cfg(not(feature = "zbus-backend"))]
 const RADIO_CACHE_TTL: Duration = Duration::from_secs(15);
 
+#[cfg(not(feature = "zbus-backend"))]
 struct RadioCache {
     updated_at: Instant,
     wifi_ssid: String,
     bt_powered: bool,
 }
 
+#[cfg(not(feature = "zbus-backend"))]
 fn radio_cache() -> &'static Mutex<Option<RadioCache>> {
     static CACHE: OnceLock<Mutex<Option<RadioCache>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
+#[cfg(feature = "zbus-backend")]
+fn bus_slot() -> &'static StdMutex<Option<Arc<crate::bus::BusFacade>>> {
+    static BUS: OnceLock<StdMutex<Option<Arc<crate::bus::BusFacade>>>> = OnceLock::new();
+    BUS.get_or_init(|| StdMutex::new(Some(Arc::new(crate::bus::BusFacade::start_system()))))
+}
+
+#[cfg(feature = "zbus-backend")]
+fn last_write_error_slot() -> &'static StdMutex<Option<(String, String)>> {
+    static ERR: OnceLock<StdMutex<Option<(String, String)>>> = OnceLock::new();
+    ERR.get_or_init(|| StdMutex::new(None))
+}
+
+#[cfg(feature = "zbus-backend")]
+fn record_bus_write_result(res: &Result<(), crate::bus::SystemBusError>) {
+    if let Ok(mut guard) = last_write_error_slot().lock() {
+        match res {
+            Ok(()) => *guard = None,
+            Err(err) => {
+                *guard = Some((err.code().to_string(), err.user_message().to_string()));
+            }
+        }
+    }
+}
+
+/// Write-error retention policy:
+/// - Successful writes clear `last_write_error_slot`.
+/// - A fresh (`!from_cache`) live D-Bus probe where all three radio reads succeed
+///   also clears `last_write_error_slot` so transient write errors do not keep
+///   `RadioHealth.availability` permanently `Degraded` once the bus recovers.
+/// - Cached snapshots (`from_cache == true`) or partial/failed probes retain it.
+#[cfg(any(test, feature = "zbus-backend"))]
+fn resolve_write_error_for_snapshot(
+    slot: &std::sync::Mutex<Option<(String, String)>>,
+    snap_res: Result<&crate::bus::RadioSnapshot, &crate::bus::SystemBusError>,
+) -> Option<(String, String)> {
+    let Ok(mut guard) = slot.lock() else {
+        return None;
+    };
+    if let Ok(snap) = snap_res {
+        if !snap.from_cache
+            && snap.wifi_enabled.is_ok()
+            && snap.wifi_ssid.is_ok()
+            && snap.bt_powered.is_ok()
+        {
+            *guard = None;
+        }
+    }
+    guard.clone()
+}
+
+/// Acquires an `Arc<BusFacade>` and immediately drops the global `bus_slot()` mutex
+/// before any worker dispatch or D-Bus wait occurs, preventing global lock contention
+/// and allowing `shutdown_system_bus()` to proceed without waiting on in-flight calls.
+#[cfg(feature = "zbus-backend")]
+fn clone_bus_facade() -> Result<Arc<crate::bus::BusFacade>, crate::bus::SystemBusError> {
+    let guard = bus_slot()
+        .lock()
+        .map_err(|_| crate::bus::SystemBusError::Io("bus facade mutex poisoned".into()))?;
+    guard.as_ref().map(Arc::clone).ok_or_else(|| {
+        crate::bus::SystemBusError::Disconnected("system bus facade has been shut down".into())
+    })
+}
+
+#[cfg(feature = "zbus-backend")]
+fn with_bus_worker<T>(
+    f: impl FnOnce(&crate::bus::BackgroundBusWorker) -> Result<T, crate::bus::SystemBusError>,
+) -> Result<T, crate::bus::SystemBusError> {
+    let facade = clone_bus_facade()?;
+    f(&facade.worker)
+}
+
+/// Explicitly and idempotently stops the background D-Bus worker and signal listener.
+/// Safe to call multiple times or when `zbus-backend` is disabled.
+pub fn shutdown_system_bus() {
+    #[cfg(feature = "zbus-backend")]
+    {
+        let taken = bus_slot().lock().ok().and_then(|mut g| g.take());
+        if let Some(facade) = taken {
+            facade.shutdown();
+        }
+    }
+}
+
 pub fn invalidate_radio_cache() {
+    #[cfg(not(feature = "zbus-backend"))]
     if let Ok(mut guard) = radio_cache().lock() {
         *guard = None;
     }
+    #[cfg(feature = "zbus-backend")]
+    let _ = with_bus_worker(|w| {
+        w.invalidate();
+        Ok(())
+    });
 }
 
 pub fn read_device_label_from(profile_path: &Path, dt_model_path: &Path) -> String {
@@ -149,31 +265,49 @@ pub fn read_soc_temp_c() -> f32 {
 }
 
 pub fn read_wifi_ssid() -> String {
-    // Fast-path: if wlan0 is not operstate=up, skip spawning nmcli.
+    // Fast-path: if wlan0 is not operstate=up, skip D-Bus/nmcli.
     if let Ok(state) = fs::read_to_string("/sys/class/net/wlan0/operstate") {
         if state.trim() != "up" {
             return String::new();
         }
     }
-    let Ok(out) = Command::new("nmcli")
-        .args(["-t", "-f", "ACTIVE,SSID", "dev", "wifi"])
-        .output()
-    else {
-        return String::new();
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        if let Some(ssid) = line
-            .strip_prefix("yes:")
-            .or_else(|| line.strip_prefix("evet:"))
-        {
-            return ssid.to_string();
-        }
+    #[cfg(feature = "zbus-backend")]
+    {
+        with_bus_worker(|w| w.refresh_radio())
+            .ok()
+            .and_then(|s| s.wifi_ssid.ok())
+            .unwrap_or_default()
     }
-    String::new()
+    #[cfg(not(feature = "zbus-backend"))]
+    {
+        let Ok(out) = Command::new("nmcli")
+            .args(["-t", "-f", "ACTIVE,SSID", "dev", "wifi"])
+            .output()
+        else {
+            return String::new();
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            if let Some(ssid) = line
+                .strip_prefix("yes:")
+                .or_else(|| line.strip_prefix("evet:"))
+            {
+                return ssid.to_string();
+            }
+        }
+        String::new()
+    }
 }
 
 pub fn read_wifi_enabled() -> bool {
+    #[cfg(feature = "zbus-backend")]
+    {
+        with_bus_worker(|w| w.refresh_radio())
+            .ok()
+            .and_then(|s| s.wifi_enabled.ok())
+            .unwrap_or(true)
+    }
+    #[cfg(not(feature = "zbus-backend"))]
     Command::new("nmcli")
         .args(["radio", "wifi"])
         .output()
@@ -185,10 +319,18 @@ pub fn read_wifi_enabled() -> bool {
 }
 
 pub fn read_bt_powered() -> bool {
-    // Fast-path: if no HCI adapter exists in sysfs, avoid spawning bluetoothctl.
+    // Fast-path: if no HCI adapter exists in sysfs, avoid D-Bus/bluetoothctl.
     if !Path::new("/sys/class/bluetooth/hci0").exists() {
         return false;
     }
+    #[cfg(feature = "zbus-backend")]
+    {
+        with_bus_worker(|w| w.refresh_radio())
+            .ok()
+            .and_then(|s| s.bt_powered.ok())
+            .unwrap_or(false)
+    }
+    #[cfg(not(feature = "zbus-backend"))]
     Command::new("bluetoothctl")
         .arg("show")
         .output()
@@ -199,6 +341,20 @@ pub fn read_bt_powered() -> bool {
 pub fn collect_status() -> SystemStatus {
     let now = Local::now();
     let (battery_pct, battery_charging) = read_battery();
+    #[cfg(feature = "zbus-backend")]
+    let (wifi_ssid, bt_powered) = {
+        let snap = with_bus_worker(|w| w.refresh_radio()).ok();
+        let ssid = snap
+            .as_ref()
+            .and_then(|s| s.wifi_ssid.as_ref().ok().cloned())
+            .unwrap_or_default();
+        let bt = snap
+            .as_ref()
+            .and_then(|s| s.bt_powered.as_ref().ok().copied())
+            .unwrap_or(false);
+        (ssid, bt)
+    };
+    #[cfg(not(feature = "zbus-backend"))]
     let (wifi_ssid, bt_powered) = {
         let now_mono = Instant::now();
         let cached = radio_cache().lock().ok().and_then(|guard| {
@@ -293,25 +449,37 @@ pub fn ensure_osk_running() {
 
 pub fn set_osk_visible(visible: bool) {
     ensure_osk_running();
-    let next = if visible { "true" } else { "false" };
-    let mut cmd = Command::new("gdbus");
-    cmd.args([
-        "call",
-        "--session",
-        "--dest",
-        "sm.puri.OSK0",
-        "--object-path",
-        "/sm/puri/OSK0",
-        "--method",
-        "sm.puri.OSK0.SetVisible",
-        next,
-    ]);
-    spawn_reaped(cmd);
+    #[cfg(feature = "zbus-backend")]
+    {
+        let res = with_bus_worker(|w| w.set_osk_visible(visible));
+        record_bus_write_result(&res);
+    }
+    #[cfg(not(feature = "zbus-backend"))]
+    {
+        let next = if visible { "true" } else { "false" };
+        let mut cmd = Command::new("gdbus");
+        cmd.args([
+            "call",
+            "--session",
+            "--dest",
+            "sm.puri.OSK0",
+            "--object-path",
+            "/sm/puri/OSK0",
+            "--method",
+            "sm.puri.OSK0.SetVisible",
+            next,
+        ]);
+        spawn_reaped(cmd);
+    }
 }
 
 pub fn toggle_osk() {
     ensure_osk_running();
 
+    #[cfg(feature = "zbus-backend")]
+    let visible_now = with_bus_worker(|w| w.get_osk_visible()).unwrap_or(false);
+
+    #[cfg(not(feature = "zbus-backend"))]
     let visible_now = Command::new("gdbus")
         .args([
             "call",
@@ -338,18 +506,34 @@ pub fn toggle_osk() {
 
 pub fn toggle_wifi(enable: bool) {
     invalidate_radio_cache();
-    let state = if enable { "on" } else { "off" };
-    let mut cmd = Command::new("nmcli");
-    cmd.args(["radio", "wifi", state]);
-    spawn_reaped(cmd);
+    #[cfg(feature = "zbus-backend")]
+    {
+        let res = with_bus_worker(|w| w.set_wifi(enable));
+        record_bus_write_result(&res);
+    }
+    #[cfg(not(feature = "zbus-backend"))]
+    {
+        let state = if enable { "on" } else { "off" };
+        let mut cmd = Command::new("nmcli");
+        cmd.args(["radio", "wifi", state]);
+        spawn_reaped(cmd);
+    }
 }
 
 pub fn toggle_bluetooth(enable: bool) {
     invalidate_radio_cache();
-    let state = if enable { "on" } else { "off" };
-    let mut cmd = Command::new("bluetoothctl");
-    cmd.args(["power", state]);
-    spawn_reaped(cmd);
+    #[cfg(feature = "zbus-backend")]
+    {
+        let res = with_bus_worker(|w| w.set_bluetooth(enable));
+        record_bus_write_result(&res);
+    }
+    #[cfg(not(feature = "zbus-backend"))]
+    {
+        let state = if enable { "on" } else { "off" };
+        let mut cmd = Command::new("bluetoothctl");
+        cmd.args(["power", state]);
+        spawn_reaped(cmd);
+    }
 }
 
 pub fn take_screenshot() {
@@ -365,6 +549,290 @@ pub fn spawn_clean(bin: &str, args: &[&str]) {
     let mut cmd = Command::new(bin);
     cmd.args(args).env_remove("LD_PRELOAD");
     spawn_reaped(cmd);
+}
+
+#[cfg(any(test, feature = "zbus-backend"))]
+pub fn radio_health_from_snapshot(
+    snap_res: Result<&crate::bus::RadioSnapshot, &crate::bus::SystemBusError>,
+    last_write_err: Option<(String, String)>,
+) -> RadioHealth {
+    match snap_res {
+        Ok(snap) => {
+            let mut err_info = last_write_err;
+            let wifi_enabled = snap.wifi_enabled.as_ref().copied().map_err(|e| {
+                if err_info.is_none() {
+                    err_info = Some((e.code().to_string(), e.user_message().to_string()));
+                }
+                e.user_message().to_string()
+            });
+            let wifi_ssid = snap.wifi_ssid.as_ref().cloned().map_err(|e| {
+                if err_info.is_none() {
+                    err_info = Some((e.code().to_string(), e.user_message().to_string()));
+                }
+                e.user_message().to_string()
+            });
+            let bt_powered = snap.bt_powered.as_ref().copied().map_err(|e| {
+                if err_info.is_none() {
+                    err_info = Some((e.code().to_string(), e.user_message().to_string()));
+                }
+                e.user_message().to_string()
+            });
+            let ok_count = [wifi_enabled.is_ok(), wifi_ssid.is_ok(), bt_powered.is_ok()]
+                .into_iter()
+                .filter(|b| *b)
+                .count();
+            let availability = match ok_count {
+                3 if err_info.is_none() => BusServiceAvailability::Available,
+                0 => BusServiceAvailability::Unavailable,
+                _ => BusServiceAvailability::Degraded,
+            };
+            RadioHealth {
+                wifi_enabled,
+                wifi_ssid,
+                bt_powered,
+                last_error_code: err_info.as_ref().map(|(c, _)| c.clone()),
+                last_error_user_message: err_info.map(|(_, m)| m),
+                is_cached: snap.from_cache,
+                cache_age_ms: Some(snap.fetched_at.elapsed().as_millis() as u64),
+                availability,
+            }
+        }
+        Err(err) => RadioHealth {
+            wifi_enabled: Err(err.user_message().to_string()),
+            wifi_ssid: Err(err.user_message().to_string()),
+            bt_powered: Err(err.user_message().to_string()),
+            last_error_code: Some(err.code().to_string()),
+            last_error_user_message: Some(err.user_message().to_string()),
+            is_cached: false,
+            cache_age_ms: None,
+            availability: BusServiceAvailability::Unavailable,
+        },
+    }
+}
+
+/// Non-blocking health query distinguishing real `false`/empty states from D-Bus failures.
+pub fn collect_radio_health() -> RadioHealth {
+    #[cfg(feature = "zbus-backend")]
+    {
+        let res = with_bus_worker(|w| w.refresh_radio());
+        let write_err = resolve_write_error_for_snapshot(last_write_error_slot(), res.as_ref());
+        radio_health_from_snapshot(res.as_ref(), write_err)
+    }
+    #[cfg(not(feature = "zbus-backend"))]
+    {
+        RadioHealth {
+            wifi_enabled: Ok(read_wifi_enabled()),
+            wifi_ssid: Ok(read_wifi_ssid()),
+            bt_powered: Ok(read_bt_powered()),
+            last_error_code: None,
+            last_error_user_message: None,
+            is_cached: false,
+            cache_age_ms: None,
+            availability: BusServiceAvailability::Available,
+        }
+    }
+}
+
+/// Fast local-only status (clock, Turkish date, sysfs battery & thermal) with zero D-Bus or subprocess I/O.
+pub fn read_local_clock_status() -> SystemStatus {
+    let now = Local::now();
+    let (battery_pct, battery_charging) = read_battery();
+    SystemStatus {
+        hour: format!("{:02}", now.hour()),
+        minute: format!("{:02}", now.minute()),
+        date_tr: format_turkish_date(
+            now.weekday().num_days_from_monday() as usize,
+            now.day(),
+            now.month() as usize,
+        ),
+        battery_pct,
+        battery_charging,
+        soc_temp_c: read_soc_temp_c(),
+        wifi_ssid: String::new(),
+        bt_powered: false,
+    }
+}
+
+/// Dispatches a non-blocking radio health refresh. Returns immediately on the caller thread;
+/// `on_complete` is guaranteed to be invoked **exactly once** (either with the snapshot or
+/// with an `Unavailable` diagnostic if the worker is shut down or busy).
+pub fn request_radio_health_async<F>(on_complete: F)
+where
+    F: FnOnce(RadioHealth) + Send + 'static,
+{
+    #[cfg(feature = "zbus-backend")]
+    {
+        let cb: Box<dyn FnOnce(crate::bus::RadioSnapshot) + Send> = Box::new(move |snap| {
+            let write_err = resolve_write_error_for_snapshot(last_write_error_slot(), Ok(&snap));
+            let health = radio_health_from_snapshot(Ok(&snap), write_err);
+            on_complete(health);
+        });
+        match clone_bus_facade() {
+            Ok(facade) => {
+                if let Err((err, cb_back)) = facade.worker.request_refresh_radio(cb) {
+                    cb_back(crate::bus::RadioSnapshot {
+                        wifi_enabled: Err(err.clone()),
+                        wifi_ssid: Err(err.clone()),
+                        bt_powered: Err(err),
+                        fetched_at: std::time::Instant::now(),
+                        from_cache: false,
+                    });
+                }
+            }
+            Err(err) => {
+                cb(crate::bus::RadioSnapshot {
+                    wifi_enabled: Err(err.clone()),
+                    wifi_ssid: Err(err.clone()),
+                    bt_powered: Err(err),
+                    fetched_at: std::time::Instant::now(),
+                    from_cache: false,
+                });
+            }
+        }
+    }
+    #[cfg(not(feature = "zbus-backend"))]
+    {
+        std::thread::spawn(move || {
+            on_complete(collect_radio_health());
+        });
+    }
+}
+
+#[cfg(any(test, not(feature = "zbus-backend")))]
+fn run_command_async<F>(mut cmd: Command, on_complete: F)
+where
+    F: FnOnce(Result<(), String>) + Send + 'static,
+{
+    std::thread::spawn(move || {
+        cmd.stdout(Stdio::null());
+        let res = match cmd.output() {
+            Ok(out) if out.status.success() => Ok(()),
+            Ok(out) => {
+                let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                if err_txt.is_empty() {
+                    Err(format!(
+                        "Komut başarısız oldu (kod: {:?}).",
+                        out.status.code()
+                    ))
+                } else {
+                    Err(err_txt)
+                }
+            }
+            Err(e) => Err(format!("Komut çalıştırılamadı: {e}")),
+        };
+        on_complete(res);
+    });
+}
+
+/// Dispatches a non-blocking Wi-Fi toggle. Returns immediately without waiting on D-Bus/nmcli;
+/// `on_complete` is invoked **exactly once** with the real operation result.
+pub fn toggle_wifi_async<F>(enable: bool, on_complete: F)
+where
+    F: FnOnce(Result<(), String>) + Send + 'static,
+{
+    invalidate_radio_cache();
+    #[cfg(feature = "zbus-backend")]
+    {
+        let cb: Box<dyn FnOnce(Result<(), crate::bus::SystemBusError>) + Send> =
+            Box::new(move |res| {
+                record_bus_write_result(&res);
+                on_complete(res.map_err(|e| e.user_message().to_string()));
+            });
+        match clone_bus_facade() {
+            Ok(facade) => {
+                if let Err((err, cb_back)) = facade.worker.request_set_wifi(enable, cb) {
+                    cb_back(Err(err));
+                }
+            }
+            Err(err) => cb(Err(err)),
+        }
+    }
+    #[cfg(not(feature = "zbus-backend"))]
+    {
+        let state = if enable { "on" } else { "off" };
+        let mut cmd = Command::new("nmcli");
+        cmd.args(["radio", "wifi", state]);
+        run_command_async(cmd, on_complete);
+    }
+}
+
+/// Dispatches a non-blocking Bluetooth power toggle. Returns immediately without waiting;
+/// `on_complete` is invoked **exactly once** with the real operation result.
+pub fn toggle_bluetooth_async<F>(enable: bool, on_complete: F)
+where
+    F: FnOnce(Result<(), String>) + Send + 'static,
+{
+    invalidate_radio_cache();
+    #[cfg(feature = "zbus-backend")]
+    {
+        let cb: Box<dyn FnOnce(Result<(), crate::bus::SystemBusError>) + Send> =
+            Box::new(move |res| {
+                record_bus_write_result(&res);
+                on_complete(res.map_err(|e| e.user_message().to_string()));
+            });
+        match clone_bus_facade() {
+            Ok(facade) => {
+                if let Err((err, cb_back)) = facade.worker.request_set_bluetooth(enable, cb) {
+                    cb_back(Err(err));
+                }
+            }
+            Err(err) => cb(Err(err)),
+        }
+    }
+    #[cfg(not(feature = "zbus-backend"))]
+    {
+        let state = if enable { "on" } else { "off" };
+        let mut cmd = Command::new("bluetoothctl");
+        cmd.args(["power", state]);
+        run_command_async(cmd, on_complete);
+    }
+}
+
+/// Spawns `squeekboard` check/launch on a background thread so UI startup never blocks on `pgrep`.
+pub fn ensure_osk_running_async() {
+    std::thread::spawn(|| {
+        ensure_osk_running();
+    });
+}
+
+/// Dispatches OSK visibility update without blocking the GTK main thread (neither `pgrep` nor D-Bus).
+pub fn set_osk_visible_async(visible: bool) {
+    #[cfg(feature = "zbus-backend")]
+    {
+        let cb: Box<dyn FnOnce(Result<(), crate::bus::SystemBusError>) + Send> =
+            Box::new(move |res| {
+                record_bus_write_result(&res);
+            });
+        match clone_bus_facade() {
+            Ok(facade) => {
+                if let Err((err, cb_back)) = facade.worker.request_set_osk_visible(visible, cb) {
+                    cb_back(Err(err));
+                }
+            }
+            Err(err) => cb(Err(err)),
+        }
+    }
+    #[cfg(not(feature = "zbus-backend"))]
+    {
+        std::thread::spawn(move || {
+            ensure_osk_running();
+            let next = if visible { "true" } else { "false" };
+            let mut cmd = Command::new("gdbus");
+            cmd.args([
+                "call",
+                "--session",
+                "--dest",
+                "sm.puri.OSK0",
+                "--object-path",
+                "/sm/puri/OSK0",
+                "--method",
+                "sm.puri.OSK0.SetVisible",
+                next,
+            ]);
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+            let _ = cmd.status();
+        });
+    }
 }
 
 #[cfg(test)]
@@ -424,5 +892,104 @@ mod tests {
         fs::write(&prof, "samsung/herolte\n").unwrap();
         assert_eq!(read_device_label_from(&prof, &dt), "samsung/herolte");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn radio_health_distinguishes_real_false_from_dbus_errors() {
+        let now = std::time::Instant::now();
+        let snap_off = crate::bus::RadioSnapshot {
+            wifi_enabled: Ok(false),
+            wifi_ssid: Ok(String::new()),
+            bt_powered: Ok(false),
+            fetched_at: now,
+            from_cache: true,
+        };
+        let h_off = radio_health_from_snapshot(Ok(&snap_off), None);
+        assert_eq!(h_off.wifi_enabled, Ok(false));
+        assert_eq!(h_off.bt_powered, Ok(false));
+        assert_eq!(h_off.availability, BusServiceAvailability::Available);
+        assert!(h_off.is_cached);
+        assert!(h_off.last_error_code.is_none());
+
+        let snap_err = crate::bus::RadioSnapshot {
+            wifi_enabled: Err(crate::bus::SystemBusError::ServiceUnavailable(
+                "nm down".into(),
+            )),
+            wifi_ssid: Err(crate::bus::SystemBusError::ServiceUnavailable(
+                "nm down".into(),
+            )),
+            bt_powered: Err(crate::bus::SystemBusError::ServiceUnavailable(
+                "bluez down".into(),
+            )),
+            fetched_at: now,
+            from_cache: false,
+        };
+        let h_err = radio_health_from_snapshot(Ok(&snap_err), None);
+        assert!(h_err.wifi_enabled.is_err());
+        assert!(h_err.wifi_ssid.is_err());
+        assert!(h_err.bt_powered.is_err());
+        assert_eq!(h_err.availability, BusServiceAvailability::Unavailable);
+        assert_eq!(h_err.last_error_code.as_deref(), Some("ServiceUnavailable"));
+        assert!(h_err.last_error_user_message.is_some());
+    }
+
+    #[test]
+    fn radio_health_write_error_retained_on_cache_and_cleared_on_fresh_healthy_probe() {
+        let now = std::time::Instant::now();
+        let slot = std::sync::Mutex::new(Some((
+            "MethodFailed".to_string(),
+            "Sistem servisi işlemi reddetti.".to_string(),
+        )));
+        let cached_ok = crate::bus::RadioSnapshot {
+            wifi_enabled: Ok(true),
+            wifi_ssid: Ok("Pardus".into()),
+            bt_powered: Ok(true),
+            fetched_at: now,
+            from_cache: true,
+        };
+        // Cached hit MUST retain prior write error until a fresh probe or successful write.
+        let retained = resolve_write_error_for_snapshot(&slot, Ok(&cached_ok));
+        assert!(retained.is_some());
+
+        // Fresh live probe with all 3 reads Ok MUST clear the write error.
+        let fresh_ok = crate::bus::RadioSnapshot {
+            wifi_enabled: Ok(true),
+            wifi_ssid: Ok("Pardus".into()),
+            bt_powered: Ok(true),
+            fetched_at: now,
+            from_cache: false,
+        };
+        let cleared = resolve_write_error_for_snapshot(&slot, Ok(&fresh_ok));
+        assert!(cleared.is_none());
+        let h = radio_health_from_snapshot(Ok(&fresh_ok), cleared);
+        assert_eq!(h.availability, BusServiceAvailability::Available);
+    }
+
+    #[test]
+    fn legacy_async_command_reports_real_exit_status() {
+        let (tx_ok, rx_ok) = std::sync::mpsc::channel();
+        run_command_async(Command::new("true"), move |res| {
+            let _ = tx_ok.send(res);
+        });
+        assert!(rx_ok
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap()
+            .is_ok());
+
+        let (tx_err, rx_err) = std::sync::mpsc::channel();
+        run_command_async(Command::new("false"), move |res| {
+            let _ = tx_err.send(res);
+        });
+        assert!(rx_err
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap()
+            .is_err());
+    }
+
+    #[test]
+    fn set_osk_visible_async_returns_immediately_without_blocking() {
+        let t0 = std::time::Instant::now();
+        set_osk_visible_async(false);
+        assert!(t0.elapsed() < std::time::Duration::from_millis(25));
     }
 }

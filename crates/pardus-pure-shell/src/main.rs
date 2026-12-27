@@ -19,9 +19,25 @@ use gtk::prelude::*;
 use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use pardus_pure_core::icons::app_icon_svg;
-use pardus_pure_core::system::{collect_status, ensure_osk_running, set_osk_visible};
+use pardus_pure_core::system::{
+    ensure_osk_running_async, read_local_clock_status, request_radio_health_async,
+    set_osk_visible_async as set_osk_visible, BusServiceAvailability,
+};
 use pardus_pure_core::theme::SHELL_CSS;
 use pardus_pure_core::toplevel::{ToplevelCmd, ToplevelController};
+
+/// Dispatches a `Send` callback onto the GTK main loop via `glib::idle_add`
+/// (always queued as an asynchronous source on the default `MainContext`, never
+/// executed synchronously on a background worker thread).
+pub(crate) fn post_to_gtk_main<F: FnOnce() + Send + 'static>(f: F) {
+    let mut slot = Some(f);
+    glib::idle_add(move || {
+        if let Some(cb) = slot.take() {
+            cb();
+        }
+        glib::ControlFlow::Break
+    });
+}
 
 type CallbackSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
@@ -148,7 +164,7 @@ fn main() {
     }
 
     let toplevels = ToplevelController::start();
-    ensure_osk_running();
+    ensure_osk_running_async();
 
     let state = Rc::new(RefCell::new(ShellState {
         drawer_visible: false,
@@ -353,9 +369,24 @@ fn main() {
     let nav_ui = nav::build_nav(on_home, on_recents);
     *nav_win_slot.borrow_mut() = Some(nav_ui.win.clone());
 
+    struct NetUiTarget {
+        lbl_net: gtk::Label,
+        net_gen: Rc<std::cell::Cell<u64>>,
+    }
+    thread_local! {
+        static NET_UI_TARGET: RefCell<Option<NetUiTarget>> = const { RefCell::new(None) };
+    }
+
+    let net_gen = Rc::new(std::cell::Cell::new(0u64));
+    NET_UI_TARGET.with(|cell| {
+        *cell.borrow_mut() = Some(NetUiTarget {
+            lbl_net: home_ui.lbl_top_net.clone(),
+            net_gen: Rc::clone(&net_gen),
+        });
+    });
+
     let update_ui = {
         let lbl_top_time = home_ui.lbl_top_time.clone();
-        let lbl_top_net = home_ui.lbl_top_net.clone();
         let lbl_top_bat = home_ui.lbl_top_bat.clone();
         let lbl_hour = home_ui.lbl_hour.clone();
         let lbl_min = home_ui.lbl_min.clone();
@@ -363,11 +394,12 @@ fn main() {
         let lbl_lock_h = lock_ui.lbl_hour.clone();
         let lbl_lock_m = lock_ui.lbl_min.clone();
         let lbl_lock_date = lock_ui.lbl_date.clone();
+        let net_gen = Rc::clone(&net_gen);
         move || {
-            let st = collect_status();
+            // Fast local-only update (clock, Turkish date, sysfs battery): zero D-Bus I/O.
+            let st = read_local_clock_status();
             let full_t = format!("{}:{}", st.hour, st.minute);
             lbl_top_time.set_text(&full_t);
-            lbl_top_net.set_text(&st.wifi_ssid);
             lbl_top_bat.set_text(&format!("{}%", st.battery_pct));
 
             let h_colon = format!("{}:", st.hour);
@@ -378,6 +410,37 @@ fn main() {
             lbl_lock_h.set_text(&st.hour);
             lbl_lock_m.set_text(&st.minute);
             lbl_lock_date.set_text(&st.date_tr);
+
+            // Non-blocking D-Bus radio/health refresh dispatched back to GTK main context.
+            let seq = net_gen.get().wrapping_add(1);
+            net_gen.set(seq);
+            request_radio_health_async(move |health| {
+                post_to_gtk_main(move || {
+                    NET_UI_TARGET.with(|cell| {
+                        let borrow = cell.borrow();
+                        let Some(target) = borrow.as_ref() else {
+                            return;
+                        };
+                        if target.net_gen.get() != seq {
+                            return;
+                        }
+                        let text = match health.availability {
+                            BusServiceAvailability::Available => {
+                                health.wifi_ssid.unwrap_or_default()
+                            }
+                            BusServiceAvailability::Degraded => match health.wifi_ssid {
+                                Ok(ssid) if !ssid.is_empty() => format!("⚠ {ssid}"),
+                                _ => "⚠ Servis".to_string(),
+                            },
+                            BusServiceAvailability::Unavailable => "⚠ D-Bus".to_string(),
+                        };
+                        target.lbl_net.set_text(&text);
+                        target
+                            .lbl_net
+                            .set_tooltip_text(health.last_error_user_message.as_deref());
+                    });
+                });
+            });
             glib::ControlFlow::Continue
         }
     };
@@ -389,4 +452,39 @@ fn main() {
     nav_ui.win.show_all();
 
     gtk::main();
+    pardus_pure_core::system::shutdown_system_bus();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::post_to_gtk_main;
+    use gtk::glib;
+    use std::sync::mpsc;
+
+    #[test]
+    fn post_to_gtk_main_executes_on_main_loop_thread_not_worker_thread() {
+        let main_ctx = glib::MainContext::default();
+        let _guard = main_ctx
+            .acquire()
+            .expect("test thread must own default MainContext");
+        let main_loop = glib::MainLoop::new(Some(&main_ctx), false);
+        let main_thread_id = std::thread::current().id();
+        let (tx, rx) = mpsc::channel();
+        let ml_quit = main_loop.clone();
+
+        let worker = std::thread::spawn(move || {
+            let worker_id = std::thread::current().id();
+            post_to_gtk_main(move || {
+                let exec_id = std::thread::current().id();
+                let _ = tx.send((worker_id, exec_id));
+                ml_quit.quit();
+            });
+        });
+
+        main_loop.run();
+        worker.join().unwrap();
+        let (worker_id, exec_id) = rx.recv().unwrap();
+        assert_ne!(exec_id, worker_id);
+        assert_eq!(exec_id, main_thread_id);
+    }
 }

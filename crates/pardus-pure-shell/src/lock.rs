@@ -13,7 +13,7 @@ use pardus_pure_core::auth::{
     LockController, SecretBuffer, UnlockDecision,
 };
 use pardus_pure_core::icons::{lock_emblem_svg, wallpaper_svg};
-use pardus_pure_core::system::set_osk_visible;
+use pardus_pure_core::system::set_osk_visible_async as set_osk_visible;
 
 use crate::{init_layer, logical_display_size, render_svg_markup, render_svg_rect, ShellState};
 

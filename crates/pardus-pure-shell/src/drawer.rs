@@ -7,7 +7,7 @@ use gtk::prelude::*;
 use gtk_layer_shell::{Edge, KeyboardMode, Layer};
 
 use pardus_pure_core::apps::ALL_APPS;
-use pardus_pure_core::system::set_osk_visible;
+use pardus_pure_core::system::set_osk_visible_async as set_osk_visible;
 
 use crate::home::make_app_tile;
 use crate::{init_layer, logical_display_size, make_rgba_window, render_svg_markup, ShellState};
