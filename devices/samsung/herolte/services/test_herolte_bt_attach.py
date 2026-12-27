@@ -100,6 +100,7 @@ class FakeUartHarness:
         self.closed = False
         self.events: list[tuple[object, ...]] = []
         self.attrs = [0, 0, termios.CS8 | termios.CLOCAL | termios.CREAD | termios.CRTSCTS, 0, termios.B115200, termios.B115200]
+        self.initial_attrs = list(self.attrs)
         self.cts_sequence = list(cts_sequence if cts_sequence is not None else [termios.TIOCM_CTS, termios.TIOCM_CTS])
         self.cts_index = 0
         self.last_cts = self.cts_sequence[-1] if self.cts_sequence else 0
@@ -299,63 +300,73 @@ class FakeUartHarness:
 
 
 class TestHerolteBtAttach(unittest.TestCase):
-    def test_01_crtscts_off_then_two_consecutive_cts_then_crtscts_on(self):
-        # Transient glitch: high, low, low, high, high -> must wait for 2 consecutive highs.
-        # Extra high values cover verify_cts checks after enabling CRTSCTS and around 3 Mbps switch.
+    def test_01_crtscts_off_during_115200_handshake_then_on_at_3mbps(self):
+        # Transient CTS glitch at 3 Mbps: high, low, low, high, high -> must wait for 2 consecutive highs.
         cts_seq = [
             termios.TIOCM_CTS,
             0,
             0,
             termios.TIOCM_CTS,
             termios.TIOCM_CTS,
-            termios.TIOCM_CTS,
-            termios.TIOCM_CTS,
-            termios.TIOCM_CTS,
         ]
         h = FakeUartHarness(cts_sequence=cts_seq)
         rc = h.run_main()
         self.assertEqual(rc, 0)
+        self.assertEqual(h.attrs, h.initial_attrs)
 
-        # Locate exact sequence indices before first HCI TX
+        # Locate exact sequence indices
         open_idx = h.events.index(("open", bt.TTY_DEV, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK))
         first_off_idx = h.events.index(("tcsetattr", termios.B115200, False))
         first_flush_idx = h.events.index(("tcflush", termios.TCIOFLUSH))
-        first_cts_idx = next(i for i, e in enumerate(h.events) if e[0] == "TIOCMGET")
-        first_on_idx = h.events.index(("tcsetattr", termios.B115200, True))
         first_tx_idx = next(i for i, e in enumerate(h.events) if e[0] == "hci_tx")
+        baud_3m_idx = h.events.index(("tcsetattr", termios.B3000000, True))
+        first_cts_idx = next(i for i, e in enumerate(h.events) if e[0] == "TIOCMGET")
 
         self.assertLess(open_idx, first_off_idx)
         self.assertLess(first_off_idx, first_flush_idx)
-        self.assertLess(first_flush_idx, first_on_idx)
-        self.assertLess(first_on_idx, first_cts_idx)
-        self.assertLess(first_cts_idx, first_tx_idx)
+        self.assertLess(first_flush_idx, first_tx_idx)
+        self.assertLess(first_tx_idx, baud_3m_idx)
+        self.assertLess(baud_3m_idx, first_cts_idx)
 
-        # All 5 wait_for_cts TIOCMGET polls happen after CRTSCTS is turned ON and before HCI TX
-        cts_polls_before_tx = [e for e in h.events[first_cts_idx:first_tx_idx] if e[0] == "TIOCMGET"]
+        # No CRTSCTS=True and no TIOCMGET CTS prerequisite during 115200 baud ROM/fw handshake
+        pre_3m_events = h.events[open_idx:baud_3m_idx]
+        self.assertNotIn(("tcsetattr", termios.B115200, True), pre_3m_events)
+        self.assertFalse(any(e[0] == "TIOCMGET" for e in pre_3m_events))
+
+        # All 5 wait_for_cts TIOCMGET polls happen after 3 Mbps CRTSCTS=True and before post-3Mbps HCI_Reset
+        post_3m_reset_idx = next(
+            i for i in range(baud_3m_idx, len(h.events)) if h.events[i][0] == "hci_tx" and h.events[i][1] == 0x0C03
+        )
+        cts_polls = [e for e in h.events[baud_3m_idx:post_3m_reset_idx] if e[0] == "TIOCMGET"]
         self.assertEqual(
-            [e[1] for e in cts_polls_before_tx],
+            [e[1] for e in cts_polls],
             [termios.TIOCM_CTS, 0, 0, termios.TIOCM_CTS, termios.TIOCM_CTS],
         )
-        self.assertEqual(h.events[first_tx_idx - 1], ("tcflush", termios.TCIOFLUSH))
 
-    def test_02_cts_timeout_fails_honestly_without_sd_notify(self):
-        # DTR|RTS asserted (0x0006), CTS (0x0020) never asserted
+    def test_02_cts_timeout_at_3mbps_fails_honestly_without_sd_notify(self):
+        # DTR|RTS asserted (0x0006), CTS (0x0020) never asserted after switching to 3 Mbps
         h = FakeUartHarness(cts_sequence=[0x0006])
         rc = h.run_main()
         self.assertNotEqual(rc, 0)
         self.assertEqual(h.notify_messages, [])
-        self.assertEqual(h.tx_opcodes, [])
+        self.assertEqual(h.tx_opcodes[-1], 0xFC18)
         self.assertTrue(h.closed)
+        self.assertEqual(h.attrs, h.initial_attrs)
 
         stderr_text = h.stderr.getvalue()
         self.assertIn("TIOCM_CTS did not stabilize", stderr_text)
         self.assertIn("TIOCMGET=0x0006", stderr_text)
 
-        # Verify safe_close_tty ordering at teardown: crtscts=False -> tcflush -> os.close
+        # Verify safe_close_tty ordering at teardown: crtscts=False -> tcflush -> restore orig_termios -> os.close
         close_idx = h.events.index(("close", h.fd))
         self.assertEqual(
-            h.events[close_idx - 2 : close_idx + 1],
-            [("tcsetattr", termios.B115200, False), ("tcflush", termios.TCIOFLUSH), ("close", h.fd)],
+            h.events[close_idx - 3 : close_idx + 1],
+            [
+                ("tcsetattr", termios.B3000000, False),
+                ("tcflush", termios.TCIOFLUSH),
+                ("tcsetattr", termios.B115200, True),
+                ("close", h.fd),
+            ],
         )
 
     def test_03_safe_close_tty_on_hci_timeout_and_pre_attach_sigterm(self):
@@ -365,10 +376,16 @@ class TestHerolteBtAttach(unittest.TestCase):
         self.assertEqual(rc_to, 1)
         self.assertEqual(h_to.notify_messages, [])
         self.assertTrue(h_to.closed)
+        self.assertEqual(h_to.attrs, h_to.initial_attrs)
         close_idx = h_to.events.index(("close", h_to.fd))
         self.assertEqual(
-            h_to.events[close_idx - 2 : close_idx + 1],
-            [("tcsetattr", termios.B115200, False), ("tcflush", termios.TCIOFLUSH), ("close", h_to.fd)],
+            h_to.events[close_idx - 3 : close_idx + 1],
+            [
+                ("tcsetattr", termios.B115200, False),
+                ("tcflush", termios.TCIOFLUSH),
+                ("tcsetattr", termios.B115200, True),
+                ("close", h_to.fd),
+            ],
         )
 
         # (b) Pre-attach SIGTERM mid-startup (during 0xFC2E before HCIUARTSETPROTO)
@@ -382,11 +399,17 @@ class TestHerolteBtAttach(unittest.TestCase):
         self.assertEqual(rc_sig, 128 + signal.SIGTERM)
         self.assertEqual(h_sig.notify_messages, [])
         self.assertTrue(h_sig.closed)
+        self.assertEqual(h_sig.attrs, h_sig.initial_attrs)
         self.assertNotIn(("HCIUARTSETPROTO", bt.HCI_UART_H4), h_sig.events)
         sig_close_idx = h_sig.events.index(("close", h_sig.fd))
         self.assertEqual(
-            h_sig.events[sig_close_idx - 2 : sig_close_idx + 1],
-            [("tcsetattr", termios.B115200, False), ("tcflush", termios.TCIOFLUSH), ("close", h_sig.fd)],
+            h_sig.events[sig_close_idx - 3 : sig_close_idx + 1],
+            [
+                ("tcsetattr", termios.B115200, False),
+                ("tcflush", termios.TCIOFLUSH),
+                ("tcsetattr", termios.B115200, True),
+                ("close", h_sig.fd),
+            ],
         )
 
     def test_04_safe_close_tty_edge_cases(self):
@@ -394,13 +417,16 @@ class TestHerolteBtAttach(unittest.TestCase):
         bt.safe_close_tty(None)
         bt.safe_close_tty(-1)
 
-        # os.close still runs even if tcgetattr/tcflush raise
+        # os.close still runs even if tcgetattr/tcflush/tcsetattr raise
+        orig = [0, 0, termios.CS8 | termios.CLOCAL | termios.CREAD, 0, termios.B115200, termios.B115200]
         with (
             mock.patch.object(bt.termios, "tcgetattr", side_effect=termios.error("bad fd")),
             mock.patch.object(bt.termios, "tcflush", side_effect=OSError("bad flush")),
+            mock.patch.object(bt.termios, "tcsetattr", side_effect=termios.error("bad setattr")) as m_setattr,
             mock.patch.object(bt.os, "close") as m_close,
         ):
-            bt.safe_close_tty(99)
+            bt.safe_close_tty(99, orig)
+        m_setattr.assert_called_once_with(99, termios.TCSANOW, orig)
         m_close.assert_called_once_with(99)
 
     def test_05_nonblocking_write_all_and_read_evt(self):
@@ -561,14 +587,15 @@ class TestHerolteBtAttach(unittest.TestCase):
         bdaddr_evt = [e for e in h.events if e[0] == "hci_tx" and e[1] == 0xFC01][0]
         self.assertEqual(bdaddr_evt[2], bytes.fromhex("665544332211"))
 
-        # 0xFC18 payload requests 3,000,000 baud and is bracketed by verify_cts + B3000000
+        # 0xFC18 payload requests 3,000,000 baud, followed by B3000000+CRTSCTS and wait_for_cts
         baud_cmd_evt = [e for e in h.events if e[0] == "hci_tx" and e[1] == 0xFC18][0]
         self.assertEqual(baud_cmd_evt[2], struct.pack("<HI", 0, 3000000))
         fc18_idx = h.events.index(baud_cmd_evt)
-        self.assertEqual(h.events[fc18_idx - 1], ("TIOCMGET", termios.TIOCM_CTS))
         self.assertEqual(h.events[fc18_idx + 1], ("tcsetattr", termios.B3000000, True))
         self.assertEqual(h.events[fc18_idx + 2], ("sleep", 0.05))
         self.assertEqual(h.events[fc18_idx + 3], ("TIOCMGET", termios.TIOCM_CTS))
+        self.assertEqual(h.events[fc18_idx + 4], ("sleep", bt.CTS_POLL_INTERVAL))
+        self.assertEqual(h.events[fc18_idx + 5], ("TIOCMGET", termios.TIOCM_CTS))
 
         # Line discipline + H4 proto + abstract sd_notify
         tiocsetd_idx = h.events.index(("TIOCSETD", bt.N_HCI))

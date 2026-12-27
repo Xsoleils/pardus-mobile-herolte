@@ -135,7 +135,7 @@ def verify_cts(fd: int, stage: str) -> int:
     return bits
 
 
-def safe_close_tty(fd: int | None) -> None:
+def safe_close_tty(fd: int | None, orig_termios: list[object] | None = None) -> None:
     if fd is None or fd < 0:
         return
     try:
@@ -148,6 +148,11 @@ def safe_close_tty(fd: int | None) -> None:
         termios.tcflush(fd, termios.TCIOFLUSH)
     except (OSError, termios.error):
         pass
+    if orig_termios is not None:
+        try:
+            termios.tcsetattr(fd, termios.TCSANOW, orig_termios)
+        except (OSError, termios.error):
+            pass
     try:
         os.close(fd)
     except OSError:
@@ -273,18 +278,16 @@ def main() -> int:
     signal.signal(signal.SIGINT, signal_handler)
 
     fd: int | None = None
+    orig_termios: list[object] | None = None
     try:
         reset_rfkill()
         fd = os.open(TTY_DEV, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        orig_termios = termios.tcgetattr(fd)
 
-        # Unlatch any persisted uport->hw_stopped in serial_core.c, then enable CRTSCTS
-        # before polling TIOCM_CTS (Exynos samsung.c only reports TIOCM_CTS when AFC/CRTSCTS is enabled).
+        # Keep CRTSCTS disabled during the 115200 baud ROM handshake and firmware
+        # download: on Exynos 8890 (samsung.c), enabling AFC/CRTSCTS before BCM4359
+        # finishes ROM init stalls UART1 TX until CRTSCTS is cleared.
         set_baud(fd, termios.B115200, crtscts=False)
-        termios.tcflush(fd, termios.TCIOFLUSH)
-        set_baud(fd, termios.B115200, crtscts=True)
-
-        cts_elapsed = wait_for_cts(fd)
-        log(f"TIOCM_CTS stabilized in {cts_elapsed * 1000.0:.1f} ms")
         termios.tcflush(fd, termios.TCIOFLUSH)
 
         try:
@@ -292,7 +295,6 @@ def main() -> int:
         except TimeoutError as exc:
             log(f"WARNING: initial HCI_Reset (0x0C03) timed out ({exc}); flushing and retrying once")
             termios.tcflush(fd, termios.TCIOFLUSH)
-            verify_cts(fd, "initial HCI_Reset retry")
             hci_cmd(fd, 0x0C03)
 
         hci_cmd(fd, 0xFC2E)
@@ -317,12 +319,14 @@ def main() -> int:
         else:
             log(f"BDADDR file not applied ({BDADDR_FILE}); using controller default")
 
-        verify_cts(fd, "pre-3Mbps baud switch")
         hci_cmd(fd, 0xFC18, struct.pack("<HI", 0, TARGET_BAUD))
         set_baud(fd, termios.B3000000, crtscts=True)
         time.sleep(0.05)
-        verify_cts(fd, "post-3Mbps baud switch")
-        log(f"Switched UART to {TARGET_BAUD} baud with CRTSCTS")
+        cts_elapsed = wait_for_cts(fd)
+        log(
+            f"Switched UART to {TARGET_BAUD} baud with CRTSCTS "
+            f"(TIOCM_CTS stabilized in {cts_elapsed * 1000.0:.1f} ms)"
+        )
 
         hci_cmd(fd, 0x0C03)
         attach_uart(fd)
@@ -344,7 +348,7 @@ def main() -> int:
         log(f"ERROR: {exc}")
         return 1
     finally:
-        safe_close_tty(fd)
+        safe_close_tty(fd, orig_termios)
 
 
 if __name__ == "__main__":

@@ -190,3 +190,29 @@ Run only after obtaining explicit user approval to deploy to `root@10.15.19.82` 
      CONFIRM_REBOOT=YES bash -c "tr -d '\r' < scripts/s7-collect-trials.sh | bash -s -- --approve-reboot --trials 10"
      ```
    - Verify `herolte-bluetooth=active` in `10/10` trials (`anomalies=none`), `failed_units=0`, and elimination of the bimodal `27.36–28.13s` timeout tail.
+
+
+---
+
+## 5. Controlled UART Loopback & Wi-Fi/BT Combo-Chip A/B/C/D Isolation (`2026-12-27`, `root@10.15.19.82`)
+
+- **Device:** Samsung Galaxy S7 (`SM-G930F` / `herolte`, Exynos 8890, Linux `3.18.140-g71309f857e27-dirty`).
+- **Pre-Experiment State:** `wlan0_up=1`, `rfkill0=1` (`bcm4359 Bluetooth`), `rfkill1=1` (`phy0`), `rfkill2=1` (`brcmfmac-wifi`). Restored via `trap EXIT` after Stage D.
+- **Internal UART1 Loopback & Pinmux Check:**
+  - `echo 0 > /sys/class/tty/ttySAC1/device/uart_dbg` -> `TX 01030c00` returned **`LOOPBACK_RX: 01030c00`** (restored to `2` Normal mode).
+  - `/sys/kernel/debug/pinctrl/14cc0000.pinctrl/pinmux-pins`: `gpe0-0..3` -> `14c20000.uart` (`uart1-default`).
+  - `uart_dbg=1` kernel trace: `Clock rate : 132000000`, `8bits`, `1 stop bit`, `115200 baud`, `error_cnt = 000 000 000 000`.
+  - Note: Internal loopback verifies the SoC UART1 internal TX/RX path only; it does **not** prove external PCB trace continuity or BCM4359 internal responsiveness.
+
+| Stage | Wi-Fi / `rfkill` State | `TIOCMGET` / `CTS` | `HCI_Reset` TX / RX | `IRQ 614` (`bt_host_wake`) | GPIOs (`hostwake` / `btwake` / `bten`) | `error_cnt` |
+|---|---|---|---|---:|---|---|
+| **A (Baseline Wi-Fi ON)** | `wlan0 UP`, `rf1=1, rf2=1` | `0x0166` / `True` | `01030c00` / `''` | `1` | `in lo` / `out hi` / `out hi` | `000 000 000 000` |
+| **B (`wlan0 down`)** | `wlan0 DOWN`, `rf1=1, rf2=1` | `0x0166` / `True` | `01030c00` / `''` | `1` | `in lo` / `out hi` / `out hi` | `000 000 000 000` |
+| **C (Wi-Fi `rfkill=0`)** | `wlan0 DOWN`, `rf1=0, rf2=0` | `0x0166` / `True` | `01030c00` / `''` | `1` | `in lo` / `out hi` / `out hi` | `000 000 000 000` |
+| **D (Wi-Fi Restored)** | `wlan0 UP (DORMANT)`, `rf1=1, rf2=1` | `0x0166` / `True` | `01030c00` / `''` | `1` | `in lo` / `out hi` / `out hi` | `000 000 000 000` |
+
+- **Interpretation & Remaining Unknowns:**
+  - Administratively disabling `wlan0` (Stage B) and soft-blocking Wi-Fi via `rfkill1`/`rfkill2` (Stage C) produced **no change** in `HCI_Reset` RX (`''` across all 4 stages) or `IRQ 614` (`1` unchanged).
+  - Active Wi-Fi interface/rfkill state alone is therefore **not** the trigger of `HCI_Reset RX:0` (though driver-level `dhdpcie` module unload was intentionally not performed in this single-variable experiment).
+  - BCM4359 is **not** concluded to be permanently defective (the same chip registered `hci0` on `2026-12-22` and `2026-12-25` Trial 2).
+  - **Next Smallest Experiment:** Inspect kernel `bcm4359.c` `rfkill` / `bten_gpio` power-on sequence and compare `/proc/bluetooth/uart/log` raw frames during a cold boot versus warm `rfkill` toggle.
