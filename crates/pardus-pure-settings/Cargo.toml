@@ -6,6 +6,10 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[features]
+default = []
+zbus-backend = ["pardus-pure-core/zbus-backend"]
+
 [dependencies]
 gtk4 = { version = "0.7", features = ["v4_8"] }
 pardus-pure-core = { path = "../pardus-pure-core" }

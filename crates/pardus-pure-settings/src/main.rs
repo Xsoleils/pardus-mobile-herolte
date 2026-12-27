@@ -8,10 +8,159 @@ use gtk4::{
     Scale, ScrolledWindow, Stack, StackTransitionType, Switch,
 };
 use pardus_pure_core::system::{
-    collect_status, get_brightness_percent, set_brightness_percent, toggle_bluetooth, toggle_wifi,
+    collect_status, get_brightness_percent, read_local_clock_status, request_radio_health_async,
+    set_brightness_percent, shutdown_system_bus, toggle_bluetooth_async, toggle_wifi_async,
+    RadioHealth,
 };
 use pardus_pure_core::theme::{APP_GTK4_CSS, RICING_PROTOTYPE_CSS};
+use std::cell::{Cell, RefCell};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
+
+struct SettingsNetUi {
+    wifi_sub: Label,
+    wifi_sw: Switch,
+    bt_sub: Label,
+    bt_sw: Switch,
+    backend_val: Label,
+    updated_val: Label,
+    suppress_signals: Rc<Cell<bool>>,
+    net_gen: Cell<u64>,
+    wifi_gen: Cell<u64>,
+    bt_gen: Cell<u64>,
+}
+
+thread_local! {
+    static SETTINGS_NET_TARGET: RefCell<Option<Rc<SettingsNetUi>>> = const { RefCell::new(None) };
+}
+
+fn post_to_gtk_main<F: FnOnce() + Send + 'static>(f: F) {
+    let mut opt = Some(f);
+    gtk4::glib::idle_add(move || {
+        if let Some(cb) = opt.take() {
+            cb();
+        }
+        gtk4::glib::ControlFlow::Break
+    });
+}
+
+fn format_wifi_subtitle(health: &RadioHealth) -> String {
+    match &health.wifi_enabled {
+        Ok(true) => match health.wifi_ssid.as_deref() {
+            Ok(ssid) if !ssid.is_empty() => format!("Açık • Bağlı: {ssid}"),
+            _ => "Açık • Bağlı değil".to_string(),
+        },
+        Ok(false) => "Kapalı".to_string(),
+        Err(e) => format!(
+            "Durum alınamadı: {}",
+            health.last_error_user_message.as_deref().unwrap_or(e)
+        ),
+    }
+}
+
+fn format_bt_subtitle(health: &RadioHealth) -> String {
+    match &health.bt_powered {
+        Ok(true) => "Açık (BCM4359)".to_string(),
+        Ok(false) => "Kapalı".to_string(),
+        Err(e) => format!(
+            "Durum alınamadı: {}",
+            health.last_error_user_message.as_deref().unwrap_or(e)
+        ),
+    }
+}
+
+fn format_backend_status(health: &RadioHealth) -> String {
+    if let Some(msg) = health.last_error_user_message.as_deref() {
+        format!("Kısıtlı / Hata: {msg}")
+    } else if health.wifi_enabled.is_ok() || health.bt_powered.is_ok() {
+        #[cfg(feature = "zbus-backend")]
+        {
+            "Bağlı (D-Bus / zbus)".to_string()
+        }
+        #[cfg(not(feature = "zbus-backend"))]
+        {
+            "Bağlı (Yerel / nmcli-bt)".to_string()
+        }
+    } else {
+        "Bilinmiyor".to_string()
+    }
+}
+
+fn apply_radio_health_to_ui(ui: &SettingsNetUi, health: &RadioHealth) {
+    ui.suppress_signals.set(true);
+    if let Ok(w) = health.wifi_enabled {
+        ui.wifi_sw.set_active(w);
+    }
+    if let Ok(b) = health.bt_powered {
+        ui.bt_sw.set_active(b);
+    }
+    ui.suppress_signals.set(false);
+    ui.wifi_sub.set_text(&format_wifi_subtitle(health));
+    ui.bt_sub.set_text(&format_bt_subtitle(health));
+    ui.backend_val.set_text(&format_backend_status(health));
+    let clock = read_local_clock_status();
+    ui.updated_val.set_text(&format!(
+        "Son güncelleme: {:02}:{:02}",
+        clock.hour, clock.minute
+    ));
+}
+
+fn trigger_net_refresh(ui: &Rc<SettingsNetUi>) {
+    let gen = ui.net_gen.get().wrapping_add(1);
+    ui.net_gen.set(gen);
+    ui.backend_val.set_text("Yenileniyor...");
+    request_radio_health_async(Box::new(move |health| {
+        post_to_gtk_main(move || {
+            SETTINGS_NET_TARGET.with(|cell| {
+                if let Some(target) = cell.borrow().as_ref() {
+                    if target.net_gen.get() == gen {
+                        apply_radio_health_to_ui(target, &health);
+                    }
+                }
+            });
+        });
+    }));
+}
+
+fn make_async_toggle_card(
+    title: &str,
+    initial_sub: &str,
+    use_ricing: bool,
+    suppress_signals: Rc<Cell<bool>>,
+    on_toggle: impl Fn(bool) + 'static,
+) -> (GtkBox, Label, Switch) {
+    let card = GtkBox::new(Orientation::Horizontal, 12);
+    card.add_css_class("pure-card");
+    if use_ricing {
+        card.add_css_class("ricing-card");
+    }
+
+    let col = GtkBox::new(Orientation::Vertical, 3);
+    col.set_hexpand(true);
+    let lbl_t = Label::new(Some(title));
+    lbl_t.set_xalign(0.0);
+    lbl_t.add_css_class("pure-card-title");
+    let lbl_s = Label::new(Some(initial_sub));
+    lbl_s.set_xalign(0.0);
+    lbl_s.add_css_class("pure-card-sub");
+    lbl_s.set_wrap(true);
+    col.append(&lbl_t);
+    col.append(&lbl_s);
+
+    let sw = Switch::new();
+    sw.set_valign(Align::Center);
+    sw.set_size_request(48, 32);
+    sw.connect_state_set(move |_, state| {
+        if !suppress_signals.get() {
+            on_toggle(state);
+        }
+        gtk4::glib::Propagation::Proceed
+    });
+
+    card.append(&col);
+    card.append(&sw);
+    (card, lbl_s, sw)
+}
 
 fn make_toggle_card(
     title: &str,
@@ -131,40 +280,136 @@ fn build_ui(app: &Application) {
     net_page.set_margin_bottom(14);
     net_page.set_margin_start(14);
     net_page.set_margin_end(14);
-    let wifi_connected = !status.wifi_ssid.is_empty();
-    let wifi_sub = if wifi_connected {
-        format!("Bağlı: {}", status.wifi_ssid)
-    } else {
-        "Bağlı değil".to_string()
-    };
-    net_page.append(&make_toggle_card(
+
+    let suppress_signals = Rc::new(Cell::new(false));
+    let (wifi_card, wifi_sub, wifi_sw) = make_async_toggle_card(
         "Wi-Fi",
-        &wifi_sub,
-        wifi_connected,
+        "Durum yükleniyor...",
         use_ricing,
-        Some(if wifi_connected {
-            "ricing-status-ok"
-        } else {
-            "ricing-status-warn"
-        }),
-        toggle_wifi,
-    ));
-    net_page.append(&make_toggle_card(
-        "Bluetooth",
-        if status.bt_powered {
-            "Açık (BCM4359)"
-        } else {
-            "Kapalı"
+        Rc::clone(&suppress_signals),
+        move |state| {
+            SETTINGS_NET_TARGET.with(|cell| {
+                if let Some(ui) = cell.borrow().as_ref() {
+                    let gen = ui.wifi_gen.get().wrapping_add(1);
+                    ui.wifi_gen.set(gen);
+                    ui.wifi_sub.set_text(if state {
+                        "Açılıyor..."
+                    } else {
+                        "Kapatılıyor..."
+                    });
+                    toggle_wifi_async(
+                        state,
+                        Box::new(move |res| {
+                            post_to_gtk_main(move || {
+                                SETTINGS_NET_TARGET.with(|c| {
+                                    if let Some(target) = c.borrow().as_ref() {
+                                        if target.wifi_gen.get() == gen {
+                                            if let Err(e) = res {
+                                                target.wifi_sub.set_text(&format!("Hata: {e}"));
+                                            }
+                                            trigger_net_refresh(target);
+                                        }
+                                    }
+                                });
+                            });
+                        }),
+                    );
+                }
+            });
         },
-        status.bt_powered,
+    );
+    net_page.append(&wifi_card);
+
+    let (bt_card, bt_sub, bt_sw) = make_async_toggle_card(
+        "Bluetooth",
+        "Durum yükleniyor...",
         use_ricing,
-        Some(if status.bt_powered {
-            "ricing-status-ok"
-        } else {
-            "ricing-status-warn"
-        }),
-        toggle_bluetooth,
-    ));
+        Rc::clone(&suppress_signals),
+        move |state| {
+            SETTINGS_NET_TARGET.with(|cell| {
+                if let Some(ui) = cell.borrow().as_ref() {
+                    let gen = ui.bt_gen.get().wrapping_add(1);
+                    ui.bt_gen.set(gen);
+                    ui.bt_sub.set_text(if state {
+                        "Açılıyor..."
+                    } else {
+                        "Kapatılıyor..."
+                    });
+                    toggle_bluetooth_async(
+                        state,
+                        Box::new(move |res| {
+                            post_to_gtk_main(move || {
+                                SETTINGS_NET_TARGET.with(|c| {
+                                    if let Some(target) = c.borrow().as_ref() {
+                                        if target.bt_gen.get() == gen {
+                                            if let Err(e) = res {
+                                                target.bt_sub.set_text(&format!("Hata: {e}"));
+                                            }
+                                            trigger_net_refresh(target);
+                                        }
+                                    }
+                                });
+                            });
+                        }),
+                    );
+                }
+            });
+        },
+    );
+    net_page.append(&bt_card);
+
+    // Backend status & manual refresh card
+    let backend_card = GtkBox::new(Orientation::Horizontal, 12);
+    backend_card.add_css_class("pure-card");
+    if use_ricing {
+        backend_card.add_css_class("ricing-card");
+    }
+    let backend_col = GtkBox::new(Orientation::Vertical, 3);
+    backend_col.set_hexpand(true);
+    let backend_title = Label::new(Some("Sistem Bağlantısı"));
+    backend_title.set_xalign(0.0);
+    backend_title.add_css_class("pure-card-sub");
+    let backend_val = Label::new(Some("Bağlanıyor..."));
+    backend_val.set_xalign(0.0);
+    backend_val.add_css_class("pure-card-title");
+    backend_val.set_wrap(true);
+    let updated_val = Label::new(Some("Son güncelleme: --:--"));
+    updated_val.set_xalign(0.0);
+    updated_val.add_css_class("pure-card-sub");
+    backend_col.append(&backend_title);
+    backend_col.append(&backend_val);
+    backend_col.append(&updated_val);
+
+    let refresh_btn = Button::with_label("Yenile");
+    refresh_btn.set_valign(Align::Center);
+    refresh_btn.set_size_request(72, 48);
+    refresh_btn.connect_clicked(|_| {
+        SETTINGS_NET_TARGET.with(|cell| {
+            if let Some(ui) = cell.borrow().as_ref() {
+                trigger_net_refresh(ui);
+            }
+        });
+    });
+    backend_card.append(&backend_col);
+    backend_card.append(&refresh_btn);
+    net_page.append(&backend_card);
+
+    let net_ui = Rc::new(SettingsNetUi {
+        wifi_sub,
+        wifi_sw,
+        bt_sub,
+        bt_sw,
+        backend_val,
+        updated_val,
+        suppress_signals,
+        net_gen: Cell::new(0),
+        wifi_gen: Cell::new(0),
+        bt_gen: Cell::new(0),
+    });
+    SETTINGS_NET_TARGET.with(|cell| {
+        *cell.borrow_mut() = Some(Rc::clone(&net_ui));
+    });
+    trigger_net_refresh(&net_ui);
     net_page.append(&make_info_card(
         "USB Ağ (RNDIS)",
         "10.15.19.82 / 24",
@@ -411,12 +656,18 @@ fn main() {
     let app_id = resolve_application_id(env_val.as_deref());
     let app = Application::builder().application_id(app_id).build();
     app.connect_activate(build_ui);
+    app.connect_shutdown(|_| {
+        shutdown_system_bus();
+    });
     app.run();
 }
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_application_id;
+    use super::{
+        format_backend_status, format_bt_subtitle, format_wifi_subtitle, resolve_application_id,
+        RadioHealth,
+    };
 
     #[test]
     fn default_app_id_when_env_unset_or_falsy() {
@@ -453,5 +704,42 @@ mod tests {
             resolve_application_id(Some(" TRUE ")),
             "tr.org.pardus.PureSettings.Test"
         );
+    }
+
+    #[test]
+    fn radio_health_formats_connected_disconnected_and_error_states() {
+        let connected = RadioHealth {
+            wifi_enabled: Ok(true),
+            wifi_ssid: Ok("PardusNet".into()),
+            bt_powered: Ok(true),
+            is_cached: false,
+            cache_age_ms: None,
+            availability: pardus_pure_core::system::BusServiceAvailability::Available,
+            last_error_code: None,
+            last_error_user_message: None,
+        };
+        assert_eq!(format_wifi_subtitle(&connected), "Açık • Bağlı: PardusNet");
+        assert_eq!(format_bt_subtitle(&connected), "Açık (BCM4359)");
+        #[cfg(feature = "zbus-backend")]
+        assert_eq!(format_backend_status(&connected), "Bağlı (D-Bus / zbus)");
+        #[cfg(not(feature = "zbus-backend"))]
+        assert_eq!(
+            format_backend_status(&connected),
+            "Bağlı (Yerel / nmcli-bt)"
+        );
+
+        let err_health = RadioHealth {
+            wifi_enabled: Err("dbus err".into()),
+            wifi_ssid: Err("dbus err".into()),
+            bt_powered: Err("dbus err".into()),
+            is_cached: false,
+            cache_age_ms: None,
+            availability: pardus_pure_core::system::BusServiceAvailability::Unavailable,
+            last_error_code: Some("dbus_unavailable".into()),
+            last_error_user_message: Some("D-Bus erişilemiyor".into()),
+        };
+        assert!(format_wifi_subtitle(&err_health).contains("D-Bus erişilemiyor"));
+        assert!(format_bt_subtitle(&err_health).contains("D-Bus erişilemiyor"));
+        assert!(format_backend_status(&err_health).contains("Kısıtlı / Hata"));
     }
 }
