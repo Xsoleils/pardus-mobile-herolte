@@ -393,9 +393,15 @@ fn build_ui(app: &Application) {
 }
 
 fn main() {
-    let app = Application::builder()
-        .application_id("tr.org.pardus.PureSettings")
-        .build();
+    let test_instance = std::env::var("PARDUS_PURE_SETTINGS_TEST_INSTANCE")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let app_id = if test_instance {
+        "tr.org.pardus.PureSettings.Test"
+    } else {
+        "tr.org.pardus.PureSettings"
+    };
+    let app = Application::builder().application_id(app_id).build();
     app.connect_activate(build_ui);
     app.run();
 }
