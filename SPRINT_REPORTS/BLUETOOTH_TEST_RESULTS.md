@@ -216,3 +216,35 @@ Run only after obtaining explicit user approval to deploy to `root@10.15.19.82` 
   - Active Wi-Fi interface/rfkill state alone is therefore **not** the trigger of `HCI_Reset RX:0` (though driver-level `dhdpcie` module unload was intentionally not performed in this single-variable experiment).
   - BCM4359 is **not** concluded to be permanently defective (the same chip registered `hci0` on `2026-12-22` and `2026-12-25` Trial 2).
   - **Next Smallest Experiment:** Inspect kernel `bcm4359.c` `rfkill` / `bten_gpio` power-on sequence and compare `/proc/bluetooth/uart/log` raw frames during a cold boot versus warm `rfkill` toggle.
+
+---
+
+## 6. Root-Cause Resolution (`CRTSCTS=False` ROM Handshake) & `3/3` Live S7 Cold-Boot + Radio Discovery Verification (`2026-12-27`, `64defc5`)
+
+- **Root Cause Proven via `/proc/bluetooth/uart/log` + `samsung.c` (L1181–1189):**
+  - Enabling `CRTSCTS` (`S3C2410_UMCOM_AFC`) before BCM4359 finished ROM init physically stalled Exynos UART1 TX (`01 03 0C 00` never transmitted until `safe_close_tty` cleared `CRTSCTS`).
+  - Commit `64defc5` (`bluetooth: keep CRTSCTS disabled during ROM handshake`) keeps `CRTSCTS=False` throughout the `115200` baud ROM handshake, firmware download, BDADDR programming, and `0xFC18` baud switch command, enabling `CRTSCTS=True` + `wait_for_cts()` only at the `3,000,000` baud transition, and restoring `orig_termios` on every exit path.
+- **Controlled Warm-State Elimination (Before Cold Boot):**
+  - Deployed `herolte-bt-attach.py` via binary `scp` (`SHA-256: ff8fd1e3052e7b4e613e21818c540e777f07cd42439ea5f3ac3159950ca16285`, backup preserved).
+  - Warm-state tests confirmed `CRTSCTS=False` fixed TX (`[TX] 01 03 0C 00` transmitted immediately), while ruling out `bt_wake` wake-up latency (`Alt 3 / H1b`: `bt_wake=1` held `401.2 ms` continuously -> `RX=""`) and `UART open` before `rfkill 0->1` (`Alt 1 / H3`: `RX=""`) as sole explanations of warm-toggle silence.
+- **Live S7 Cold-Boot Repeatability (`3/3` PASS, `0` HCI Errors):**
+
+| Metric | Cold Boot #1 | Cold Boot #2 | Cold Boot #3 |
+|---|---|---|---|
+| `herolte-bluetooth.service` | `active` (`17.124s`) | `active` (`15.602s`) | `active` (`17.578s`) |
+| `bluetooth.service` (BlueZ 5.66) | `active` (`A2DP Sink/Source`) | `active` (`15.968s`, `A2DP Sink/Source`) | `active` (`18.080s`, `A2DP Sink/Source`) |
+| 1st `HCI_Reset` -> Retry -> `[RX]` | `9.028s` TO -> `11.030s` -> `2.35 ms` | `7.671s` TO -> `9.673s` -> `2.35 ms` | `9.637s` TO -> `11.640s` -> `2.34 ms` |
+| Firmware (`bcm4359C0_semco.hcd`) | `305/305` | `305/305` | `305/305` |
+| BDADDR (`/android/efs/bluetooth/bt_addr`) | Programmed | Programmed | Programmed |
+| 3 Mbps `CRTSCTS` + `TIOCM_CTS` | `20.3 ms` | `20.3 ms` | `20.3 ms` |
+| `hci0` & TX/RX Error Counters | `UP RUNNING`, `58/58`, `0` err | `UP RUNNING`, `58/58`, `0` err | `UP RUNNING`, `58/58`, `0` err |
+| `bluetoothctl show` | `Powered: yes` | `Powered: yes` | `Powered: yes` |
+
+- **Live Over-the-Air Radio Discovery (`bluetoothctl --timeout 20 scan on`, after Cold Boot #1):**
+  - **PASS:** Discovered **2** nearby physical Bluetooth devices with advertised service UUIDs (`0000110a`, `0000110c`, `0000110e`, `00001200`, etc.; MACs and names redacted).
+  - `hciconfig hci0` counters increased cleanly from `RX 1121 B / 61 events` -> `RX 2008 B / 76 events` (`+887 B`, `+15` events, **`0` errors**) and `TX 3826 B / 61 cmds` -> `TX 3901 B / 70 cmds` (`+75 B`, `+9` cmds, **`0` errors**).
+- **Remaining Known Limitations (Honest Scope):**
+  - On all 3 cold boots, the 1st `HCI_Reset` (`~103 ms` after `Power On`) timed out and the built-in single retry (`+2.0 s`) succeeded in `2.34–2.35 ms`; why the 1st command times out immediately after `Power On` is documented as known behavior rather than resolved.
+  - Warm `rfkill` recovery after a stopped/failed attach still returns `RX=""` (distinct from cold-boot `3/3` bring-up).
+  - BlueZ registers `A2DPSink/sbc` and `A2DPSource/sbc` endpoints, but actual Bluetooth audio pairing and live A2DP/HFP playback have **not** yet been tested.
+  - `3/3` cold-boot repeatability applies to this physical Galaxy S7 (`herolte`) unit and current configuration; it does not claim universal coverage across all devices or conditions.
