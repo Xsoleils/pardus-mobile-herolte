@@ -10,7 +10,7 @@
 ![Display](https://img.shields.io/badge/Wayland-phoc%200.28.0%20%2B%20libhybris-151922)
 ![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)
 
-*Gerçek fiziksel donanım (`samsung/herolte`) üzerinde test edilen prototip; sanal hedef (`qemu/arm64-virt`) yalnızca şema ve `DRY_RUN=1` doğrulaması içindir.*
+*Gerçek fiziksel donanım (`samsung/herolte`) üzerinde test edilen prototip (`15.25s` soğuk açılış, `41+ saat` kesintisiz çalışma, `56` otomatik test); sanal hedef (`qemu/arm64-virt`) şema, `DRY_RUN=1` ve Debian ARM64 çekirdek/initrd smoke-test doğrulaması içindir.*
 
 </div>
 
@@ -31,7 +31,7 @@ Tüm alt sistemler belgelerde beş açık sınıfa ayrılır:
 
 ## Canlı Cihaz Ekran Görüntüleri (Samsung Galaxy S7 `SM-G930F`)
 
-> Not: Aşağıdaki ekran görüntüleri canlı cihaz üzerinde (`af61c2f` dönemi Rust kabuğu ve eşlikçi uygulamalarla) `grim` aracılığıyla alınmıştır; M2 (`auth.rs`/`lock.rs`) PAM kilit yükseltmesi henüz canlı cihaza yeniden derlenip kurulmadığından kilit ekranı görseli ön-PAM arayüzünü yansıtır.
+> Not: Aşağıdaki ekran görüntüleri canlı cihaz üzerinde `grim` aracılığıyla alınmıştır. 27 Aralık 2026 itibarıyla PAM kimlik doğrulaması + `0600` atomik disk lockout kalıcılığı (`r2_9`), Exynos `therm_zone*` SoC okuması ve cihaz-bağımsız `pardus-pure-settings` içeren güncel ARM64 ikilileri canlı S7'ye kurulup doğrulanmıştır (`docs/screenshots/pardus_pure_live_20261227.png`).
 
 | Açılış Ekranı (`pardus-splash`) | Pardus Pure Ana Ekran (GTK3) | Yerel Ayarlar (GTK4) | Yerel Dosyalar (GTK4) | Çoklu Görev (`wlr-foreign-toplevel`) |
 | :---: | :---: | :---: | :---: | :---: |
