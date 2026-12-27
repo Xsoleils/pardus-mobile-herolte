@@ -392,16 +392,66 @@ fn build_ui(app: &Application) {
     win.present();
 }
 
-fn main() {
-    let test_instance = std::env::var("PARDUS_PURE_SETTINGS_TEST_INSTANCE")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+fn resolve_application_id(test_instance_env: Option<&str>) -> &'static str {
+    let is_test = test_instance_env
+        .map(|v| {
+            let trimmed = v.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
         .unwrap_or(false);
-    let app_id = if test_instance {
+    if is_test {
         "tr.org.pardus.PureSettings.Test"
     } else {
         "tr.org.pardus.PureSettings"
-    };
+    }
+}
+
+fn main() {
+    let env_val = std::env::var("PARDUS_PURE_SETTINGS_TEST_INSTANCE").ok();
+    let app_id = resolve_application_id(env_val.as_deref());
     let app = Application::builder().application_id(app_id).build();
     app.connect_activate(build_ui);
     app.run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_application_id;
+
+    #[test]
+    fn default_app_id_when_env_unset_or_falsy() {
+        assert_eq!(resolve_application_id(None), "tr.org.pardus.PureSettings");
+        assert_eq!(
+            resolve_application_id(Some("")),
+            "tr.org.pardus.PureSettings"
+        );
+        assert_eq!(
+            resolve_application_id(Some("0")),
+            "tr.org.pardus.PureSettings"
+        );
+        assert_eq!(
+            resolve_application_id(Some("false")),
+            "tr.org.pardus.PureSettings"
+        );
+        assert_eq!(
+            resolve_application_id(Some("no")),
+            "tr.org.pardus.PureSettings"
+        );
+    }
+
+    #[test]
+    fn test_instance_app_id_when_env_truthy() {
+        assert_eq!(
+            resolve_application_id(Some("1")),
+            "tr.org.pardus.PureSettings.Test"
+        );
+        assert_eq!(
+            resolve_application_id(Some("true")),
+            "tr.org.pardus.PureSettings.Test"
+        );
+        assert_eq!(
+            resolve_application_id(Some(" TRUE ")),
+            "tr.org.pardus.PureSettings.Test"
+        );
+    }
 }
