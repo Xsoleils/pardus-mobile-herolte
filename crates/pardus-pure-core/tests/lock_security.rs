@@ -580,15 +580,14 @@ fn r2_8_shell_lock_ui_has_no_unauthenticated_bypass_and_documents_compositor_lim
 
 #[test]
 fn r2_9_persisted_lockout_survives_controller_restart_and_recovers_corrupt_file() {
-    let state_path = std::env::temp_dir().join("pardus_pure_lock_persist_test_state");
-    let tmp_path = state_path.with_extension("tmp");
-    let _ = std::fs::remove_file(&state_path);
-    // Pre-create a world-readable .tmp file to verify chmod 0600 is enforced even when .tmp exists.
-    std::fs::write(&tmp_path, "stale").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o644)).unwrap();
-    }
+    use std::os::unix::fs::PermissionsExt;
+
+    let state_dir = std::env::temp_dir().join(format!(
+        "pardus_pure_lock_persist_dir_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&state_dir);
+    let state_path = state_dir.join("lock_state");
 
     let now = Instant::now();
     {
@@ -602,7 +601,8 @@ fn r2_9_persisted_lockout_survives_controller_restart_and_recovers_corrupt_file(
         }
         assert_eq!(ctrl.failed_attempts(), 4);
         assert!(ctrl.remaining_cooldown_secs(now) > 0);
-        use std::os::unix::fs::PermissionsExt;
+        let dir_mode = std::fs::metadata(&state_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "newly created lock state dir must be 0700");
         let mode = std::fs::metadata(&state_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(
             mode, 0o600,
@@ -631,13 +631,263 @@ fn r2_9_persisted_lockout_survives_controller_restart_and_recovers_corrupt_file(
     );
     assert_eq!(after_reset.failed_attempts(), 0);
 
-    // Corrupt file must never panic or cause permanent DoS.
+    // Corrupt existing persisted state must fail closed (never silently reset lockout).
     std::fs::write(&state_path, "not-valid-data!!!\n").unwrap();
-    let recovered = LockController::new_with_persistence(
+    let mut corrupt_ctrl = LockController::new_with_persistence(
         MockAuthBackend::matching("pardus", b"real-pass"),
         state_path.clone(),
     );
-    assert_eq!(recovered.failed_attempts(), 0);
-    assert_eq!(recovered.remaining_cooldown_secs(Instant::now()), 0);
-    let _ = std::fs::remove_file(&state_path);
+    let mut good_on_corrupt = SecretBuffer::from_slice(b"real-pass");
+    let corrupt_dec = corrupt_ctrl.submit("pardus", &mut good_on_corrupt, Instant::now());
+    assert!(
+        corrupt_ctrl.is_locked(),
+        "corrupt persisted state must fail closed"
+    );
+    assert_eq!(corrupt_ctrl.backend().call_count(), 0);
+    assert!(matches!(
+        corrupt_dec,
+        UnlockDecision::Denied {
+            outcome: AuthOutcome::ServiceError(_),
+            cooldown_secs: 0
+        }
+    ));
+    // Direct apply_outcome(Authenticated) must ALSO fail closed when persistence_error is present.
+    let direct_dec = corrupt_ctrl.apply_outcome(AuthOutcome::Authenticated, Instant::now());
+    assert!(corrupt_ctrl.is_locked());
+    assert!(matches!(
+        direct_dec,
+        UnlockDecision::Denied {
+            outcome: AuthOutcome::ServiceError(_),
+            cooldown_secs: 0
+        }
+    ));
+    let _ = std::fs::remove_dir_all(&state_dir);
+}
+
+#[test]
+fn r2_10_persisted_lockout_concurrency_unsafe_parent_and_rename_failure_cleanup() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base_dir =
+        std::env::temp_dir().join(format!("pardus_pure_lock_sec_r2_10_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base_dir);
+
+    // 1. Concurrent saves produce unique temp files, leave no stray tmp files, and keep 0600.
+    let conc_dir = base_dir.join("concurrent");
+    let conc_path = conc_dir.join("lock_state");
+    let handles: Vec<_> = (0..6)
+        .map(|_| {
+            let p = conc_path.clone();
+            std::thread::spawn(move || {
+                let mut ctrl = LockController::new_with_persistence(
+                    MockAuthBackend::matching("pardus", b"pw"),
+                    p,
+                );
+                let mut bad = SecretBuffer::from_slice(b"bad");
+                let _ = ctrl.submit("pardus", &mut bad, Instant::now());
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    let final_mode = std::fs::metadata(&conc_path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(final_mode, 0o600);
+    let stray: Vec<_> = std::fs::read_dir(&conc_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+        .collect();
+    assert!(stray.is_empty(), "stray temp files remained: {stray:?}");
+
+    // 2. Existing unsafe-permission (0755) parent dir is rejected fail-closed without chmod'ing it.
+    let unsafe_dir = base_dir.join("shared_0755");
+    std::fs::create_dir_all(&unsafe_dir).unwrap();
+    std::fs::set_permissions(&unsafe_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let unsafe_state = unsafe_dir.join("lock_state");
+    let mut ctrl_unsafe = LockController::new_with_persistence(
+        MockAuthBackend::matching("pardus", b"pw"),
+        unsafe_state.clone(),
+    );
+    let mut bad = SecretBuffer::from_slice(b"bad");
+    let _ = ctrl_unsafe.submit("pardus", &mut bad, Instant::now());
+    assert!(
+        !unsafe_state.exists(),
+        "save must fail closed when existing parent dir has 0755 permissions"
+    );
+    let unchanged_mode = std::fs::metadata(&unsafe_dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(unchanged_mode, 0o755, "must not blindly chmod existing dir");
+
+    // 3. Rename failure (target path is an existing directory) cleans up temp file safely.
+    let rename_dir = base_dir.join("rename_fail");
+    std::fs::create_dir_all(&rename_dir).unwrap();
+    std::fs::set_permissions(&rename_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let target_is_dir = rename_dir.join("lock_state");
+    std::fs::create_dir(&target_is_dir).unwrap();
+    let mut ctrl_rename = LockController::new_with_persistence(
+        MockAuthBackend::matching("pardus", b"pw"),
+        target_is_dir.clone(),
+    );
+    let mut bad2 = SecretBuffer::from_slice(b"bad");
+    let _ = ctrl_rename.submit("pardus", &mut bad2, Instant::now());
+    assert!(
+        target_is_dir.is_dir(),
+        "existing destination preserved on rename error"
+    );
+    let stray_rename: Vec<_> = std::fs::read_dir(&rename_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+        .collect();
+    assert!(
+        stray_rename.is_empty(),
+        "temp file must be cleaned up on rename failure: {stray_rename:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+#[test]
+fn r2_11_legacy_migration_failure_blocks_auth_fail_closed_and_preserves_legacy() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base =
+        std::env::temp_dir().join(format!("pardus_pure_lock_sec_r2_11_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    // Case 1: Unsafe 0644 legacy file -> migration fails, LockController fails closed even with valid password.
+    let legacy_0644 = base.join("legacy_0644");
+    std::fs::write(&legacy_0644, "5:9999999999\n").unwrap();
+    std::fs::set_permissions(&legacy_0644, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let new_state_1 = base.join("priv_1/lock_state");
+    let mut ctrl1 = LockController::new_with_persistence_and_legacy(
+        MockAuthBackend::matching("pardus", b"real-pass"),
+        new_state_1.clone(),
+        Some(&legacy_0644),
+    );
+    let mut good = SecretBuffer::from_slice(b"real-pass");
+    let dec1 = ctrl1.submit("pardus", &mut good, Instant::now());
+    assert!(ctrl1.is_locked(), "must stay locked on migration failure");
+    assert_eq!(
+        ctrl1.backend().call_count(),
+        0,
+        "backend must not be invoked"
+    );
+    assert!(matches!(
+        dec1,
+        UnlockDecision::Denied {
+            outcome: AuthOutcome::ServiceError(_),
+            cooldown_secs: 0
+        }
+    ));
+    assert!(legacy_0644.exists(), "legacy file must be preserved");
+    assert!(!new_state_1.exists(), "new state must not be created");
+
+    // Case 2: Valid 0600 legacy file, but destination parent dir is unsafe 0755 -> fails closed & preserves legacy.
+    let legacy_ok = base.join("legacy_ok");
+    std::fs::write(&legacy_ok, "4:9999999999\n").unwrap();
+    std::fs::set_permissions(&legacy_ok, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let unsafe_dest_dir = base.join("unsafe_dest");
+    std::fs::create_dir_all(&unsafe_dest_dir).unwrap();
+    std::fs::set_permissions(&unsafe_dest_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let new_state_2 = unsafe_dest_dir.join("lock_state");
+    let mut ctrl2 = LockController::new_with_persistence_and_legacy(
+        MockAuthBackend::matching("pardus", b"real-pass"),
+        new_state_2.clone(),
+        Some(&legacy_ok),
+    );
+    let mut good2 = SecretBuffer::from_slice(b"real-pass");
+    let dec2 = ctrl2.submit("pardus", &mut good2, Instant::now());
+    assert!(ctrl2.is_locked());
+    assert_eq!(ctrl2.backend().call_count(), 0);
+    assert!(matches!(
+        dec2,
+        UnlockDecision::Denied {
+            outcome: AuthOutcome::ServiceError(_),
+            cooldown_secs: 0
+        }
+    ));
+    assert!(
+        legacy_ok.exists(),
+        "active legacy lockout must be preserved"
+    );
+    assert!(!new_state_2.exists());
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+#[cfg(unix)]
+fn r2_12_auth_success_fails_closed_when_reset_persistence_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = std::env::temp_dir().join(format!(
+        "pardus-pure-reset-persist-fail-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let priv_dir = base.join("priv");
+    std::fs::create_dir_all(&priv_dir).unwrap();
+    std::fs::set_permissions(&priv_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let state_path = priv_dir.join("lock_state");
+
+    let mut ctrl = LockController::new_with_persistence_and_legacy(
+        MockAuthBackend::matching("pardus", b"real-pass"),
+        state_path.clone(),
+        None,
+    );
+
+    // 1. One failed login persists failed_attempts = 1 cleanly.
+    let mut wrong = SecretBuffer::from_slice(b"wrong-pass");
+    let dec_wrong = ctrl.submit("pardus", &mut wrong, Instant::now());
+    assert!(matches!(
+        dec_wrong,
+        UnlockDecision::Denied {
+            outcome: AuthOutcome::InvalidCredentials,
+            cooldown_secs: 0
+        }
+    ));
+    assert_eq!(ctrl.failed_attempts(), 1);
+    assert!(state_path.exists());
+
+    // 2. Tamper parent directory permissions to 0755 so reset persistence fails.
+    std::fs::set_permissions(&priv_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 3. Valid password must NOT unlock when reset persistence fails (fail-closed).
+    let mut good = SecretBuffer::from_slice(b"real-pass");
+    let dec_good = ctrl.submit("pardus", &mut good, Instant::now());
+    assert!(
+        ctrl.is_locked(),
+        "must remain locked when reset persistence fails"
+    );
+    assert_eq!(
+        ctrl.failed_attempts(),
+        1,
+        "failed_attempts must not silently clear on persistence failure"
+    );
+    assert!(matches!(
+        dec_good,
+        UnlockDecision::Denied {
+            outcome: AuthOutcome::ServiceError(_),
+            cooldown_secs: 0
+        }
+    ));
+
+    // 4. Subsequent attempts stay fail-closed without calling backend again.
+    let calls_before = ctrl.backend().call_count();
+    let mut good_again = SecretBuffer::from_slice(b"real-pass");
+    let dec_again = ctrl.submit("pardus", &mut good_again, Instant::now());
+    assert!(ctrl.is_locked());
+    assert_eq!(ctrl.backend().call_count(), calls_before);
+    assert!(matches!(
+        dec_again,
+        UnlockDecision::Denied {
+            outcome: AuthOutcome::ServiceError(_),
+            cooldown_secs: 0
+        }
+    ));
+
+    let _ = std::fs::set_permissions(&priv_dir, std::fs::Permissions::from_mode(0o700));
+    let _ = std::fs::remove_dir_all(&base);
 }

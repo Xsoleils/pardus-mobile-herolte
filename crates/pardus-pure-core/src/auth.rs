@@ -3,12 +3,12 @@
 
 use std::ffi::{CStr, CString};
 use std::fmt;
-use std::fs::{self, OpenOptions, Permissions};
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::atomic::{compiler_fence, Ordering};
+use std::sync::atomic::{compiler_fence, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use libc::{c_char, c_int, c_void};
@@ -648,7 +648,41 @@ pub fn default_lock_state_path() -> PathBuf {
             return PathBuf::from(trimmed).join(".local/state/pardus-pure/lock_state");
         }
     }
-    PathBuf::from("/tmp/pardus-pure-lock-state")
+    let uid = unsafe { libc::geteuid() };
+    PathBuf::from(format!("/tmp/pardus-pure-lock-{uid}/lock_state"))
+}
+
+fn ensure_private_parent_dir(parent: &Path) -> Result<(), String> {
+    if !parent.exists() {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(|e| format!("failed to create private dir {parent:?}: {e}"))?;
+        // Enforce 0700 on the leaf directory we just created (independent of process umask).
+        fs::set_permissions(parent, Permissions::from_mode(0o700))
+            .map_err(|e| format!("failed to chmod 0700 newly created dir {parent:?}: {e}"))?;
+    }
+
+    let meta = fs::symlink_metadata(parent)
+        .map_err(|e| format!("failed to stat parent dir {parent:?}: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(format!("parent path {parent:?} is not a real directory"));
+    }
+    let euid = unsafe { libc::geteuid() };
+    if meta.uid() != euid {
+        return Err(format!(
+            "parent dir {parent:?} owner uid {} != effective uid {euid}",
+            meta.uid()
+        ));
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if (mode & 0o077) != 0 {
+        return Err(format!(
+            "parent dir {parent:?} has unsafe permissions {mode:04o} (expected 0700)"
+        ));
+    }
+    Ok(())
 }
 
 fn current_unix_secs() -> u64 {
@@ -658,18 +692,70 @@ fn current_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn load_persisted_lock_state(path: &Path, now: Instant) -> (u32, Option<Instant>) {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return (0, None);
+fn load_persisted_lock_state(path: &Path, now: Instant) -> Result<(u32, Option<Instant>), String> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, None)),
+        Err(e) => {
+            return Err(format!(
+                "failed to open persisted lock state {path:?} with O_NOFOLLOW: {e}"
+            ));
+        }
     };
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("failed to fstat persisted lock state {path:?}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!(
+            "persisted lock state {path:?} is not a regular file"
+        ));
+    }
+    let euid = unsafe { libc::geteuid() };
+    if meta.uid() != euid {
+        return Err(format!(
+            "persisted lock state {path:?} owner uid {} != euid {euid}",
+            meta.uid()
+        ));
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode != 0o600 {
+        return Err(format!(
+            "persisted lock state {path:?} mode {mode:04o} != 0600"
+        ));
+    }
+    if meta.len() > MAX_LEGACY_LOCK_STATE_BYTES {
+        return Err(format!(
+            "persisted lock state {path:?} size {} exceeds {MAX_LEGACY_LOCK_STATE_BYTES} bytes",
+            meta.len()
+        ));
+    }
+    let mut raw = String::new();
+    file.take(MAX_LEGACY_LOCK_STATE_BYTES + 1)
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("failed to read persisted lock state {path:?}: {e}"))?;
+    if raw.len() as u64 > MAX_LEGACY_LOCK_STATE_BYTES {
+        return Err(format!(
+            "persisted lock state {path:?} read exceeded {MAX_LEGACY_LOCK_STATE_BYTES} bytes"
+        ));
+    }
     let mut parts = raw.trim().split(':');
-    let Some(attempts) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
-        return (0, None);
-    };
+    let attempts = parts
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .ok_or_else(|| format!("malformed attempts in persisted lock state {path:?}"))?;
     let until_unix = parts
         .next()
         .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
+        .ok_or_else(|| format!("malformed timestamp in persisted lock state {path:?}"))?;
+    if parts.next().is_some() {
+        return Err(format!(
+            "unexpected extra fields in persisted lock state {path:?}"
+        ));
+    }
     let now_unix = current_unix_secs();
     let max_cap = 30u64;
     let cooldown_until = if until_unix > now_unix {
@@ -678,54 +764,165 @@ fn load_persisted_lock_state(path: &Path, now: Instant) -> (u32, Option<Instant>
     } else {
         None
     };
-    (attempts, cooldown_until)
+    Ok((attempts, cooldown_until))
 }
 
-fn save_persisted_lock_state(path: &Path, failed_attempts: u32, cooldown_secs: u64) {
-    if let Some(parent) = path.parent() {
-        if let Err(err) = fs::create_dir_all(parent) {
-            eprintln!("pardus-pure-auth: failed to create lock state dir {parent:?}: {err}");
-            return;
-        }
+const MAX_LEGACY_LOCK_STATE_BYTES: u64 = 256;
+
+fn migrate_legacy_lock_state(legacy_path: &Path, new_path: &Path) -> Result<bool, String> {
+    if new_path.exists() {
+        return Ok(false);
     }
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(legacy_path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(format!(
+                "refusing legacy migration: failed to open {legacy_path:?} with O_NOFOLLOW: {e}"
+            ));
+        }
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("failed to fstat legacy lock state {legacy_path:?}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!(
+            "refusing legacy migration: {legacy_path:?} is not a regular file"
+        ));
+    }
+    let euid = unsafe { libc::geteuid() };
+    if meta.uid() != euid {
+        return Err(format!(
+            "refusing legacy migration: {legacy_path:?} uid {} != euid {euid}",
+            meta.uid()
+        ));
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode != 0o600 {
+        return Err(format!(
+            "refusing legacy migration: {legacy_path:?} mode {mode:04o} != 0600"
+        ));
+    }
+    if meta.len() > MAX_LEGACY_LOCK_STATE_BYTES {
+        return Err(format!(
+            "refusing legacy migration: {legacy_path:?} size {} exceeds {MAX_LEGACY_LOCK_STATE_BYTES} bytes",
+            meta.len()
+        ));
+    }
+    let mut raw = String::new();
+    file.take(MAX_LEGACY_LOCK_STATE_BYTES + 1)
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("failed to read legacy lock state {legacy_path:?}: {e}"))?;
+    if raw.len() as u64 > MAX_LEGACY_LOCK_STATE_BYTES {
+        return Err(format!(
+            "refusing legacy migration: {legacy_path:?} read exceeded {MAX_LEGACY_LOCK_STATE_BYTES} bytes"
+        ));
+    }
+    let mut parts = raw.trim().split(':');
+    let attempts = parts
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .ok_or_else(|| {
+            format!("refusing legacy migration: malformed attempts in {legacy_path:?}")
+        })?;
+    let until_unix = parts
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or_else(|| {
+            format!("refusing legacy migration: malformed timestamp in {legacy_path:?}")
+        })?;
+    if parts.next().is_some() {
+        return Err(format!(
+            "refusing legacy migration: unexpected extra fields in {legacy_path:?}"
+        ));
+    }
+    let rem_cd = until_unix.saturating_sub(current_unix_secs()).min(30);
+    save_persisted_lock_state(new_path, attempts, rem_cd)?;
+    if let Err(err) = fs::remove_file(legacy_path) {
+        eprintln!(
+            "pardus-pure-auth: migrated to {new_path:?} but failed to remove legacy file {legacy_path:?}: {err}"
+        );
+    }
+    Ok(true)
+}
+
+fn save_persisted_lock_state(
+    path: &Path,
+    failed_attempts: u32,
+    cooldown_secs: u64,
+) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    save_persisted_lock_state_with_seq(path, failed_attempts, cooldown_secs, &TMP_SEQ)
+}
+
+fn save_persisted_lock_state_with_seq(
+    path: &Path,
+    failed_attempts: u32,
+    cooldown_secs: u64,
+    seq_counter: &AtomicU64,
+) -> Result<(), String> {
+    let Some(parent) = path.parent() else {
+        return Err(format!("lock state path {path:?} has no parent directory"));
+    };
+    ensure_private_parent_dir(parent)?;
     let until_unix = if cooldown_secs > 0 {
         current_unix_secs().saturating_add(cooldown_secs.min(30))
     } else {
         0
     };
     let payload = format!("{failed_attempts}:{until_unix}\n");
-    let tmp_path = path.with_extension(format!("tmp.{}", std::process::id()));
-    let _ = fs::remove_file(&tmp_path);
-    match OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .mode(0o600)
-        .open(&tmp_path)
-    {
-        Ok(mut file) => {
-            if let Err(err) = fs::set_permissions(&tmp_path, Permissions::from_mode(0o600)) {
-                eprintln!("pardus-pure-auth: failed to chmod 0600 {tmp_path:?}: {err}");
-                let _ = fs::remove_file(&tmp_path);
-                return;
+    let mut opened = None;
+    for _ in 0..8 {
+        let seq = seq_counter.fetch_add(1, Ordering::Relaxed);
+        let candidate = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
+        match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .mode(0o600)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                opened = Some((candidate, file));
+                break;
             }
-            if let Err(err) = file
-                .write_all(payload.as_bytes())
-                .and_then(|()| file.sync_all())
-            {
-                eprintln!("pardus-pure-auth: failed to write lock state {tmp_path:?}: {err}");
-                let _ = fs::remove_file(&tmp_path);
-                return;
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(format!("failed to open lock state {candidate:?}: {err}"));
             }
-            if let Err(err) = fs::rename(&tmp_path, path) {
-                eprintln!("pardus-pure-auth: failed to rename {tmp_path:?} -> {path:?}: {err}");
-                let _ = fs::remove_file(&tmp_path);
-            }
-        }
-        Err(err) => {
-            eprintln!("pardus-pure-auth: failed to open lock state {tmp_path:?}: {err}");
         }
     }
+    let Some((tmp_path, mut file)) = opened else {
+        return Err(format!(
+            "exhausted unique temp file candidates for {path:?}"
+        ));
+    };
+    if let Err(err) = file.set_permissions(Permissions::from_mode(0o600)) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to fchmod 0600 {tmp_path:?}: {err}"));
+    }
+    if let Err(err) = file
+        .write_all(payload.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to write lock state {tmp_path:?}: {err}"));
+    }
+    drop(file);
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to rename {tmp_path:?} -> {path:?}: {err}"));
+    }
+    if let Err(err) = File::open(parent).and_then(|dir| dir.sync_all()) {
+        return Err(format!(
+            "rename succeeded ({path:?} may already contain new state) but parent dir fsync failed: {err}"
+        ));
+    }
+    Ok(())
 }
 
 /// Pure-Rust lock state machine with bounded exponential-step cooldowns
@@ -737,6 +934,7 @@ pub struct LockController<B: AuthBackend> {
     failed_attempts: u32,
     cooldown_until: Option<Instant>,
     state_path: Option<PathBuf>,
+    persistence_error: Option<String>,
 }
 
 impl<B: AuthBackend> LockController<B> {
@@ -748,19 +946,55 @@ impl<B: AuthBackend> LockController<B> {
             failed_attempts: 0,
             cooldown_until: None,
             state_path: None,
+            persistence_error: None,
         }
     }
 
     /// Creates a locked `LockController` backed by atomic `0600` file persistence.
     pub fn new_with_persistence(backend: B, state_path: PathBuf) -> Self {
-        let (failed_attempts, cooldown_until) =
-            load_persisted_lock_state(&state_path, Instant::now());
+        let euid = unsafe { libc::geteuid() };
+        let fallback_new = PathBuf::from(format!("/tmp/pardus-pure-lock-{euid}/lock_state"));
+        let legacy = if state_path == fallback_new {
+            Some(PathBuf::from("/tmp/pardus-pure-lock-state"))
+        } else {
+            None
+        };
+        Self::new_with_persistence_and_legacy(backend, state_path, legacy.as_deref())
+    }
+
+    /// Internal constructor accepting an explicit legacy fallback path so fail-closed
+    /// migration errors can be deterministically verified in unit/integration tests.
+    pub fn new_with_persistence_and_legacy(
+        backend: B,
+        state_path: PathBuf,
+        legacy_path: Option<&Path>,
+    ) -> Self {
+        let mut persistence_error = None;
+        if let Some(legacy) = legacy_path {
+            if let Err(err) = migrate_legacy_lock_state(legacy, &state_path) {
+                eprintln!("pardus-pure-auth: {err}");
+                persistence_error = Some(err);
+            }
+        }
+        let (failed_attempts, cooldown_until) = if persistence_error.is_none() {
+            match load_persisted_lock_state(&state_path, Instant::now()) {
+                Ok(loaded) => loaded,
+                Err(err) => {
+                    eprintln!("pardus-pure-auth: {err}");
+                    persistence_error = Some(err);
+                    (0, None)
+                }
+            }
+        } else {
+            (0, None)
+        };
         Self {
             backend,
             is_locked: true,
             failed_attempts,
             cooldown_until,
             state_path: Some(state_path),
+            persistence_error,
         }
     }
 
@@ -772,6 +1006,7 @@ impl<B: AuthBackend> LockController<B> {
             failed_attempts: 0,
             cooldown_until: None,
             state_path: None,
+            persistence_error: None,
         }
     }
 
@@ -816,13 +1051,21 @@ impl<B: AuthBackend> LockController<B> {
         &self.backend
     }
 
-    /// Validates cooldown and non-empty credentials before dispatching authentication.
+    /// Validates persistence health, cooldown, and non-empty credentials before dispatching authentication.
     pub fn precheck_submit(
         &self,
         username: &str,
         secret: &SecretBuffer,
         now: Instant,
     ) -> Option<UnlockDecision> {
+        if let Some(ref err) = self.persistence_error {
+            return Some(UnlockDecision::Denied {
+                outcome: AuthOutcome::ServiceError(format!(
+                    "lock state persistence error (fail-closed): {err}"
+                )),
+                cooldown_secs: 0,
+            });
+        }
         let remaining_secs = self.remaining_cooldown_secs(now);
         if remaining_secs > 0 {
             return Some(UnlockDecision::RateLimited { remaining_secs });
@@ -838,14 +1081,33 @@ impl<B: AuthBackend> LockController<B> {
 
     /// Applies an [`AuthOutcome`] produced by the backend and updates lock/cooldown state.
     pub fn apply_outcome(&mut self, outcome: AuthOutcome, now: Instant) -> UnlockDecision {
+        if let Some(ref err) = self.persistence_error {
+            self.is_locked = true;
+            return UnlockDecision::Denied {
+                outcome: AuthOutcome::ServiceError(format!(
+                    "lock state persistence error (fail-closed): {err}"
+                )),
+                cooldown_secs: 0,
+            };
+        }
         match outcome {
             AuthOutcome::Authenticated => {
+                if let Some(ref path) = self.state_path {
+                    if let Err(err) = save_persisted_lock_state(path, 0, 0) {
+                        eprintln!("pardus-pure-auth: {err}");
+                        self.is_locked = true;
+                        self.persistence_error = Some(err.clone());
+                        return UnlockDecision::Denied {
+                            outcome: AuthOutcome::ServiceError(format!(
+                                "lock state persistence write failed (fail-closed): {err}"
+                            )),
+                            cooldown_secs: 0,
+                        };
+                    }
+                }
                 self.is_locked = false;
                 self.failed_attempts = 0;
                 self.cooldown_until = None;
-                if let Some(ref path) = self.state_path {
-                    save_persisted_lock_state(path, 0, 0);
-                }
                 UnlockDecision::Unlocked
             }
             AuthOutcome::EmptyCredentials => {
@@ -865,7 +1127,12 @@ impl<B: AuthBackend> LockController<B> {
                     None
                 };
                 if let Some(ref path) = self.state_path {
-                    save_persisted_lock_state(path, self.failed_attempts, cooldown_secs);
+                    if let Err(err) =
+                        save_persisted_lock_state(path, self.failed_attempts, cooldown_secs)
+                    {
+                        eprintln!("pardus-pure-auth: {err}");
+                        self.persistence_error = Some(err);
+                    }
                 }
                 UnlockDecision::Denied {
                     outcome: AuthOutcome::InvalidCredentials,
@@ -1024,5 +1291,118 @@ mod tests {
         );
         assert!(attempt_during_cd.is_empty());
         assert_eq!(calls.load(AtomicOrdering::SeqCst), before);
+    }
+
+    #[test]
+    fn pre_existing_tmp_file_collision_retries_without_modifying_existing_file() {
+        let dir =
+            std::env::temp_dir().join(format!("pardus_pure_tmp_collision_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .unwrap();
+        fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+
+        let state_path = dir.join("lock_state");
+        let first_candidate = state_path.with_extension(format!("tmp.{}.0", std::process::id()));
+        fs::write(&first_candidate, "DO_NOT_TOUCH").unwrap();
+
+        let seq = AtomicU64::new(0);
+        save_persisted_lock_state_with_seq(&state_path, 5, 15, &seq).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&first_candidate).unwrap(),
+            "DO_NOT_TOUCH",
+            "pre-existing candidate file must remain completely untouched"
+        );
+        assert_eq!(
+            seq.load(Ordering::Relaxed),
+            2,
+            "must advance past seq 0 to seq 1"
+        );
+        let (attempts, cd) = load_persisted_lock_state(&state_path, Instant::now()).unwrap();
+        assert_eq!(attempts, 5);
+        assert!(cd.is_some());
+        let mode = fs::metadata(&state_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let second_candidate = state_path.with_extension(format!("tmp.{}.1", std::process::id()));
+        assert!(
+            !second_candidate.exists(),
+            "succeeded temporary candidate must not remain after rename"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_migration_accepts_strict_0600_and_rejects_unsafe_mode() {
+        let base =
+            std::env::temp_dir().join(format!("pardus_pure_legacy_mig_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        // 1. Safe 0600 legacy file owned by current UID migrates cleanly and removes legacy file.
+        let legacy_ok = base.join("legacy_ok");
+        let new_ok = base.join("private_ok/lock_state");
+        let until = current_unix_secs() + 20;
+        fs::write(&legacy_ok, format!("6:{until}\n")).unwrap();
+        fs::set_permissions(&legacy_ok, Permissions::from_mode(0o600)).unwrap();
+
+        assert!(migrate_legacy_lock_state(&legacy_ok, &new_ok).unwrap());
+        assert!(
+            !legacy_ok.exists(),
+            "migrated legacy file should be removed"
+        );
+        let (attempts, cd) = load_persisted_lock_state(&new_ok, Instant::now()).unwrap();
+        assert_eq!(attempts, 6);
+        assert!(cd.is_some());
+
+        // 2. Unsafe 0644 legacy file is rejected fail-closed without creating new state.
+        let legacy_bad = base.join("legacy_bad");
+        let new_bad = base.join("private_bad/lock_state");
+        fs::write(&legacy_bad, format!("7:{until}\n")).unwrap();
+        fs::set_permissions(&legacy_bad, Permissions::from_mode(0o644)).unwrap();
+
+        assert!(migrate_legacy_lock_state(&legacy_bad, &new_bad).is_err());
+        assert!(!new_bad.exists(), "unsafe legacy file must not be migrated");
+
+        // 3. Symlink legacy path is rejected via O_NOFOLLOW.
+        let symlink_target = base.join("real_target");
+        fs::write(&symlink_target, format!("5:{until}\n")).unwrap();
+        fs::set_permissions(&symlink_target, Permissions::from_mode(0o600)).unwrap();
+        let legacy_sym = base.join("legacy_sym");
+        std::os::unix::fs::symlink(&symlink_target, &legacy_sym).unwrap();
+        let new_sym = base.join("private_sym/lock_state");
+        assert!(migrate_legacy_lock_state(&legacy_sym, &new_sym).is_err());
+        assert!(
+            !new_sym.exists(),
+            "symlink legacy file must not be migrated"
+        );
+
+        // 4. Oversized (>256B) legacy file is rejected fail-closed.
+        let legacy_big = base.join("legacy_big");
+        let new_big = base.join("private_big/lock_state");
+        fs::write(&legacy_big, "9:".to_string() + &"0".repeat(300)).unwrap();
+        fs::set_permissions(&legacy_big, Permissions::from_mode(0o600)).unwrap();
+        assert!(migrate_legacy_lock_state(&legacy_big, &new_big).is_err());
+        assert!(!new_big.exists());
+
+        // 5. Persistence failure (destination parent is unsafe 0755) preserves legacy file.
+        let legacy_keep = base.join("legacy_keep");
+        fs::write(&legacy_keep, format!("4:{until}\n")).unwrap();
+        fs::set_permissions(&legacy_keep, Permissions::from_mode(0o600)).unwrap();
+        let unsafe_dest_dir = base.join("unsafe_dest_0755");
+        fs::create_dir_all(&unsafe_dest_dir).unwrap();
+        fs::set_permissions(&unsafe_dest_dir, Permissions::from_mode(0o755)).unwrap();
+        let new_fail = unsafe_dest_dir.join("lock_state");
+        assert!(migrate_legacy_lock_state(&legacy_keep, &new_fail).is_err());
+        assert!(
+            legacy_keep.exists(),
+            "legacy lockout must be preserved when persistence fails"
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
