@@ -97,6 +97,12 @@ pub fn read_soc_temp_c() -> f32 {
 }
 
 pub fn read_wifi_ssid() -> String {
+    // Fast-path: if wlan0 is not operstate=up, skip spawning nmcli.
+    if let Ok(state) = fs::read_to_string("/sys/class/net/wlan0/operstate") {
+        if state.trim() != "up" {
+            return String::new();
+        }
+    }
     let Ok(out) = Command::new("nmcli")
         .args(["-t", "-f", "ACTIVE,SSID", "dev", "wifi"])
         .output()
@@ -127,6 +133,10 @@ pub fn read_wifi_enabled() -> bool {
 }
 
 pub fn read_bt_powered() -> bool {
+    // Fast-path: if no HCI adapter exists in sysfs, avoid spawning bluetoothctl.
+    if !Path::new("/sys/class/bluetooth/hci0").exists() {
+        return false;
+    }
     Command::new("bluetoothctl")
         .arg("show")
         .output()
