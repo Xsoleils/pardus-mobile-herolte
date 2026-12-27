@@ -10,7 +10,7 @@
 ![Display](https://img.shields.io/badge/Wayland-phoc%200.28.0%20%2B%20libhybris-151922)
 ![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)
 
-*Gerçek fiziksel donanım (`samsung/herolte`) üzerinde test edilen prototip (`15.25s` soğuk açılış, `41+ saat` kesintisiz çalışma, `56` otomatik test); sanal hedef (`qemu/arm64-virt`) şema, `DRY_RUN=1` ve Debian ARM64 çekirdek/initrd smoke-test doğrulaması içindir.*
+*Gerçek fiziksel donanım (`samsung/herolte`) üzerinde test edilen prototip (`n=10` soğuk açılış ort. `26.29s`, 27 Aralık drop-in sonrası `n=1` `15.25s`, `41+ saat` kesintisiz çalışma, `56` otomatik test); sanal hedef (`qemu/arm64-virt`) şema, `DRY_RUN=1` ve Debian ARM64 çekirdek/initrd smoke-test doğrulaması içindir.*
 
 </div>
 

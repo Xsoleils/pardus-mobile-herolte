@@ -1,5 +1,7 @@
 # Executive Summary & Phase 10 Final Review (`FINAL/EXECUTIVE_SUMMARY.md`)
 
+> **Historical Snapshot (`2026-12-25`):** This document preserves the Phase 0–10 baseline audit as of `2026-12-25`. For the current live device status (including the `2026-12-27` PAM lockout persistence deployment, `10-herolte-requires-attach.conf`, and `56` automated tests), see `docs/DURUM.md` and `docs/ENGINEERING_STATUS.md`.
+
 - **Project:** Pardus Mobile (`herolte` / Samsung Galaxy S7 `SM-G930F`)
 - **Branch:** `research/2204a-readiness` (created from `main` commit `af61c2f`, preserving Git history and pre-existing `shell/__pycache__/`)
 - **Completion Date:** `2026-12-25`

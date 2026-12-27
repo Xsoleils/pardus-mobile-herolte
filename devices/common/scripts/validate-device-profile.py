@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Schema-driven validator for Pardus Mobile device profile YAML files.
 
-All structural, type, enum/const, pattern, numeric bound, required-key, and
-additionalProperties rules are read directly from:
-  devices/common/schemas/device-profile.schema.json
+Implements a strict, explicitly documented JSON Schema Draft 2020-12 subset
+and rejects any unsupported schema keywords rather than silently ignoring them.
 """
 
 from __future__ import annotations
@@ -37,7 +36,19 @@ def _is_strict_number(val: Any) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
 
 
+SUPPORTED_KEYWORDS = frozenset({
+    "$schema", "$id", "title", "description", "type", "required",
+    "properties", "additionalProperties", "minProperties", "items",
+    "minItems", "maxItems", "minLength", "maxLength", "pattern",
+    "const", "enum", "minimum", "maximum", "exclusiveMinimum",
+    "exclusiveMaximum",
+})
+
+
 def _validate_node(val: Any, schema: dict[str, Any], path: str, errors: list[str]) -> None:
+    unsupported = sorted(set(schema.keys()) - SUPPORTED_KEYWORDS)
+    if unsupported:
+        raise ValueError(f"Unsupported JSON Schema keywords at {path}: {unsupported}")
     expected_type = schema.get("type")
     if expected_type == "object":
         if not isinstance(val, dict):
@@ -79,10 +90,13 @@ def _validate_node(val: Any, schema: dict[str, Any], path: str, errors: list[str
             errors.append(f"{path}: expected string, got {type(val).__name__}")
             return
         min_len = schema.get("minLength")
-        if min_len is not None and len(val.strip()) < min_len:
-            errors.append(f"{path}: expected non-empty string (minLength={min_len})")
+        if min_len is not None and len(val) < min_len:
+            errors.append(f"{path}: string length {len(val)} < minLength {min_len}")
+        max_len = schema.get("maxLength")
+        if max_len is not None and len(val) > max_len:
+            errors.append(f"{path}: string length {len(val)} > maxLength {max_len}")
         pattern = schema.get("pattern")
-        if pattern is not None and not re.match(pattern, val):
+        if pattern is not None and re.search(pattern, val) is None:
             errors.append(f"{path}: {val!r} does not match pattern {pattern!r}")
 
     elif expected_type == "integer":
@@ -106,8 +120,12 @@ def _validate_node(val: Any, schema: dict[str, Any], path: str, errors: list[str
         errors.append(f"{path}: {val!r} not in {schema['enum']!r}")
     if "minimum" in schema and _is_strict_number(val) and val < schema["minimum"]:
         errors.append(f"{path}: {val} < minimum {schema['minimum']}")
+    if "maximum" in schema and _is_strict_number(val) and val > schema["maximum"]:
+        errors.append(f"{path}: {val} > maximum {schema['maximum']}")
     if "exclusiveMinimum" in schema and _is_strict_number(val) and val <= schema["exclusiveMinimum"]:
         errors.append(f"{path}: {val} <= exclusiveMinimum {schema['exclusiveMinimum']}")
+    if "exclusiveMaximum" in schema and _is_strict_number(val) and val >= schema["exclusiveMaximum"]:
+        errors.append(f"{path}: {val} >= exclusiveMaximum {schema['exclusiveMaximum']}")
 
 
 def validate_profile_data(data: Any, schema: dict[str, Any] = _SCHEMA) -> list[str]:

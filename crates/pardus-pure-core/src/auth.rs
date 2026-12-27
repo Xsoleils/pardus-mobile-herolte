@@ -3,9 +3,9 @@
 
 use std::ffi::{CStr, CString};
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, OpenOptions, Permissions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{compiler_fence, Ordering};
@@ -683,7 +683,10 @@ fn load_persisted_lock_state(path: &Path, now: Instant) -> (u32, Option<Instant>
 
 fn save_persisted_lock_state(path: &Path, failed_attempts: u32, cooldown_secs: u64) {
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        if let Err(err) = fs::create_dir_all(parent) {
+            eprintln!("pardus-pure-auth: failed to create lock state dir {parent:?}: {err}");
+            return;
+        }
     }
     let until_unix = if cooldown_secs > 0 {
         current_unix_secs().saturating_add(cooldown_secs.min(30))
@@ -692,16 +695,30 @@ fn save_persisted_lock_state(path: &Path, failed_attempts: u32, cooldown_secs: u
     };
     let payload = format!("{failed_attempts}:{until_unix}\n");
     let tmp_path = path.with_extension("tmp");
-    if let Ok(mut file) = OpenOptions::new()
+    match OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
         .mode(0o600)
         .open(&tmp_path)
     {
-        if file.write_all(payload.as_bytes()).is_ok() {
-            let _ = file.sync_all();
-            let _ = fs::rename(&tmp_path, path);
+        Ok(mut file) => {
+            if let Err(err) = fs::set_permissions(&tmp_path, Permissions::from_mode(0o600)) {
+                eprintln!("pardus-pure-auth: failed to chmod 0600 {tmp_path:?}: {err}");
+            }
+            if let Err(err) = file
+                .write_all(payload.as_bytes())
+                .and_then(|()| file.sync_all())
+            {
+                eprintln!("pardus-pure-auth: failed to write lock state {tmp_path:?}: {err}");
+                return;
+            }
+            if let Err(err) = fs::rename(&tmp_path, path) {
+                eprintln!("pardus-pure-auth: failed to rename {tmp_path:?} -> {path:?}: {err}");
+            }
+        }
+        Err(err) => {
+            eprintln!("pardus-pure-auth: failed to open lock state {tmp_path:?}: {err}");
         }
     }
 }

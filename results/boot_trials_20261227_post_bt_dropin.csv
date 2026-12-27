@@ -1,0 +1,2 @@
+trial,timestamp_utc,git_commit,kernel_s,userspace_s,graphical_target_s,total_s,failed_units,herolte_bt_state,bluetooth_state,notes
+1,2026-12-27T08:55:26Z,c110e38,2.727,12.522,12.497,15.249,1,failed,inactive,"Single post-drop-in cold boot (n=1); 10-herolte-requires-attach.conf prevents false-positive bluetooth.service active; herolte-bluetooth exits cleanly without 20s stall."

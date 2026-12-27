@@ -1,5 +1,7 @@
 # Test and Verification Report (`TESTING/TEST_REPORT.md`)
 
+> **Historical Snapshot (`2026-12-25`):** This report preserves the Gate 1 baseline verification from `2026-12-25`. For current test counts (`56` total: `32` Rust, `14` schema/manifest, `10` Bluetooth) and post-`2026-12-27` live S7 results, see `docs/ENGINEERING_STATUS.md` and `docs/DURUM.md`.
+
 - **Repository:** `c:\Users\Admin\Desktop\ios16s7\OpenSource\pardus-mobile-herolte` (WSL2: `/mnt/c/Users/Admin/Desktop/ios16s7/OpenSource/pardus-mobile-herolte`)
 - **Branch:** `research/2204a-readiness` (branched from `main` at `af61c2f`)
 - **Gate 1 Verification Timestamp (UTC):** `2026-12-25T15:37:05Z`
