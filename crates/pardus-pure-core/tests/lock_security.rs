@@ -581,7 +581,14 @@ fn r2_8_shell_lock_ui_has_no_unauthenticated_bypass_and_documents_compositor_lim
 #[test]
 fn r2_9_persisted_lockout_survives_controller_restart_and_recovers_corrupt_file() {
     let state_path = std::env::temp_dir().join("pardus_pure_lock_persist_test_state");
+    let tmp_path = state_path.with_extension("tmp");
     let _ = std::fs::remove_file(&state_path);
+    // Pre-create a world-readable .tmp file to verify chmod 0600 is enforced even when .tmp exists.
+    std::fs::write(&tmp_path, "stale").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
 
     let now = Instant::now();
     {

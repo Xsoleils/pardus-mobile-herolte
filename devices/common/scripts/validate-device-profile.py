@@ -79,6 +79,9 @@ def _validate_node(val: Any, schema: dict[str, Any], path: str, errors: list[str
         min_items = schema.get("minItems")
         if min_items is not None and len(val) < min_items:
             errors.append(f"{path}: expected at least {min_items} items, got {len(val)}")
+        max_items = schema.get("maxItems")
+        if max_items is not None and len(val) > max_items:
+            errors.append(f"{path}: expected at most {max_items} items, got {len(val)}")
         item_schema = schema.get("items")
         if isinstance(item_schema, dict):
             for idx, item in enumerate(val):

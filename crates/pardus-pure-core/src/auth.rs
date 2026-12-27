@@ -705,6 +705,8 @@ fn save_persisted_lock_state(path: &Path, failed_attempts: u32, cooldown_secs: u
         Ok(mut file) => {
             if let Err(err) = fs::set_permissions(&tmp_path, Permissions::from_mode(0o600)) {
                 eprintln!("pardus-pure-auth: failed to chmod 0600 {tmp_path:?}: {err}");
+                let _ = fs::remove_file(&tmp_path);
+                return;
             }
             if let Err(err) = file
                 .write_all(payload.as_bytes())

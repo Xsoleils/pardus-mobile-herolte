@@ -126,6 +126,13 @@ class DeviceProfileValidatorTests(unittest.TestCase):
         self.assertEqual(len(parsed["profile_sha256"]), 64)
         self.assertEqual(len(parsed["schema_sha256"]), 64)
 
+    def test_max_items_and_unsupported_keyword_enforcement(self) -> None:
+        tiny_schema = {"type": "array", "maxItems": 1, "items": {"type": "string"}}
+        self.assertEqual(MOD.validate_profile_data(["a"], tiny_schema), [])
+        self.assertTrue(MOD.validate_profile_data(["a", "b"], tiny_schema))
+        with self.assertRaises(ValueError):
+            MOD.validate_profile_data({}, {"type": "object", "oneOf": []})
+
 
 if __name__ == "__main__":
     unittest.main()
