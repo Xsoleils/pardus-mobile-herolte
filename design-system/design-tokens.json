@@ -1,0 +1,53 @@
+{
+  "$schema": "https://pardus.org.tr/schemas/pardus-mobile-design-tokens-v1.json",
+  "version": "1.0.0",
+  "theme_name": "pardus-matte-slate-ricing",
+  "colors": {
+    "bg_base": "#2B303B",
+    "bg_elevated": "#323846",
+    "bg_sunken": "#232731",
+    "border_subtle": "#3E4556",
+    "accent_primary": "#754F56",
+    "accent_active": "#9C505D",
+    "accent_decorative": "#C06C7A",
+    "accent_muted": "#8C646B",
+    "text_primary": "#E5E9F0",
+    "text_secondary": "#A3ACBE",
+    "text_on_accent": "#FFFFFF",
+    "status_ok": "#9DC08B",
+    "status_info": "#8EA8C3",
+    "status_warn": "#E0B87A",
+    "status_danger": "#F28B82"
+  },
+  "metrics": {
+    "min_touch_target_px": 48,
+    "radius_card_px": 8,
+    "radius_control_px": 6,
+    "radius_pill_px": 999,
+    "spacing_xs_px": 6,
+    "spacing_sm_px": 10,
+    "spacing_md_px": 14,
+    "spacing_lg_px": 18
+  },
+  "typography": {
+    "font_family": "\"Cantarell\", \"Inter\", \"Noto Sans\", sans-serif",
+    "title_px": 20,
+    "heading_px": 16,
+    "body_px": 15,
+    "caption_px": 12
+  },
+  "contrast_checks": [
+    { "fg": "text_primary", "bg": "bg_base", "min_ratio": 4.5 },
+    { "fg": "text_primary", "bg": "bg_elevated", "min_ratio": 4.5 },
+    { "fg": "text_primary", "bg": "bg_sunken", "min_ratio": 4.5 },
+    { "fg": "text_secondary", "bg": "bg_base", "min_ratio": 4.5 },
+    { "fg": "text_secondary", "bg": "bg_elevated", "min_ratio": 4.5 },
+    { "fg": "text_secondary", "bg": "bg_sunken", "min_ratio": 4.5 },
+    { "fg": "text_on_accent", "bg": "accent_primary", "min_ratio": 4.5 },
+    { "fg": "text_on_accent", "bg": "accent_active", "min_ratio": 4.5 },
+    { "fg": "status_ok", "bg": "bg_elevated", "min_ratio": 4.5 },
+    { "fg": "status_info", "bg": "bg_elevated", "min_ratio": 4.5 },
+    { "fg": "status_warn", "bg": "bg_elevated", "min_ratio": 4.5 },
+    { "fg": "status_danger", "bg": "bg_elevated", "min_ratio": 4.5 }
+  ]
+}

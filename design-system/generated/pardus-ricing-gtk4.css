@@ -1,0 +1,89 @@
+/* GENERATED FROM design-system/design-tokens.json — DO NOT EDIT BY HAND */
+.ricing-surface {
+    background-color: #2B303B;
+    color: #E5E9F0;
+    font-family: "Cantarell", "Inter", "Noto Sans", sans-serif;
+    font-size: 15px;
+}
+.ricing-panel {
+    background-color: #232731;
+    border: 1px solid #3E4556;
+    border-radius: 8px;
+}
+.ricing-card {
+    background-color: #323846;
+    border: 1px solid #3E4556;
+    border-radius: 8px;
+    padding: 12px 16px;
+}
+.ricing-title {
+    color: #E5E9F0;
+    font-size: 20px;
+    font-weight: 700;
+}
+.ricing-heading {
+    color: #E5E9F0;
+    font-size: 16px;
+    font-weight: 600;
+}
+.ricing-muted {
+    color: #A3ACBE;
+    font-size: 12px;
+}
+.ricing-button {
+    background-image: none;
+    background-color: #323846;
+    color: #E5E9F0;
+    border: 1px solid #3E4556;
+    border-radius: 6px;
+    min-height: 48px;
+    min-width: 48px;
+    padding: 8px 14px;
+    font-weight: 600;
+}
+.ricing-button:active {
+    background-color: #9C505D;
+    color: #FFFFFF;
+    border-color: #C06C7A;
+}
+.ricing-accent {
+    background-image: none;
+    background-color: #754F56;
+    color: #FFFFFF;
+    border: 1px solid #C06C7A;
+    border-radius: 6px;
+    min-height: 48px;
+    min-width: 48px;
+    padding: 8px 14px;
+    font-weight: 600;
+}
+.ricing-accent:active,
+.ricing-accent.active {
+    background-color: #9C505D;
+    color: #FFFFFF;
+}
+.ricing-status-ok { color: #9DC08B; }
+.ricing-status-info { color: #8EA8C3; }
+.ricing-status-warn { color: #E0B87A; }
+.ricing-status-danger { color: #F28B82; }
+/* GTK4-specific ricing rules (pardus-pure-settings & companion apps) */
+.ricing-surface switch {
+    min-height: 28px;
+    min-width: 52px;
+    background-color: #232731;
+    border: 1px solid #3E4556;
+    border-radius: 999px;
+}
+.ricing-surface switch:checked {
+    background-color: #754F56;
+    border-color: #C06C7A;
+}
+.ricing-surface scale trough {
+    min-height: 10px;
+    border-radius: 999px;
+    background-color: #232731;
+}
+.ricing-surface scale trough highlight {
+    background-color: #C06C7A;
+    border-radius: 999px;
+}
