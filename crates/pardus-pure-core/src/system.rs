@@ -967,7 +967,7 @@ pub fn read_display_summary() -> String {
 /// Returns `(sink_description, Some(volume_pct), muted)` when available, or
 /// `("Ses sunucusu kullanılamıyor", None, false)` when `pactl`/daemon is absent.
 pub fn read_audio_summary() -> (String, Option<u8>, bool) {
-    let Ok(sink_out) = Command::new("pactl").args(["get-default-sink"]).output() else {
+    let Ok(sink_out) = Command::new("pactl").args(["info"]).output() else {
         return (
             "Ses sunucusu kullanılamıyor (pactl yok)".to_string(),
             None,
@@ -977,34 +977,67 @@ pub fn read_audio_summary() -> (String, Option<u8>, bool) {
     if !sink_out.status.success() {
         return ("Ses sunucusu etkin değil".to_string(), None, false);
     }
-    let sink_name = String::from_utf8_lossy(&sink_out.stdout).trim().to_string();
-    let vol_pct = Command::new("pactl")
-        .args(["get-sink-volume", "@DEFAULT_SINK@"])
+    let sink_name = parse_pactl_default_sink(&String::from_utf8_lossy(&sink_out.stdout));
+    if sink_name.is_empty() {
+        return ("Varsayılan ses çıkışı yok".to_string(), None, false);
+    }
+    let (vol_pct, muted) = Command::new("pactl")
+        .args(["list", "sinks"])
         .output()
         .ok()
-        .and_then(|o| {
-            let txt = String::from_utf8_lossy(&o.stdout);
-            txt.split('%')
-                .next()
-                .and_then(|prefix| prefix.split_whitespace().last())
-                .and_then(|num| num.parse::<u8>().ok())
-        });
-    let muted = Command::new("pactl")
-        .args(["get-sink-mute", "@DEFAULT_SINK@"])
-        .output()
-        .ok()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .to_ascii_lowercase()
-                .contains("yes")
-        })
-        .unwrap_or(false);
-    let label = if sink_name.is_empty() {
-        "Varsayılan ses çıkışı yok".to_string()
-    } else {
-        sink_name
-    };
-    (label, vol_pct, muted)
+        .filter(|o| o.status.success())
+        .map(|o| parse_pactl_sink_state(&String::from_utf8_lossy(&o.stdout), &sink_name))
+        .unwrap_or((None, false));
+    (sink_name, vol_pct, muted)
+}
+
+/// Parses `Default Sink:` / `Varsayılan Alıcı:` from `pactl info` output (PA 14.2+ compatible).
+pub fn parse_pactl_default_sink(info_out: &str) -> String {
+    for line in info_out.lines() {
+        let trimmed = line.trim();
+        for prefix in ["Default Sink:", "Varsayılan Alıcı:"] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                return rest.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// Parses volume % and mute state for `target_sink` from `pactl list sinks` output (PA 14.2+ compatible).
+pub fn parse_pactl_sink_state(list_out: &str, target_sink: &str) -> (Option<u8>, bool) {
+    let mut in_target = false;
+    let mut vol_pct: Option<u8> = None;
+    let mut muted = false;
+    for line in list_out.lines() {
+        let t = line.trim();
+        if t.starts_with("Sink #") || t.starts_with("Alıcı #") {
+            if in_target {
+                break;
+            }
+            in_target = false;
+            continue;
+        }
+        if let Some(name) = t.strip_prefix("Name:").or_else(|| t.strip_prefix("Ad:")) {
+            in_target = name.trim() == target_sink;
+            continue;
+        }
+        if !in_target {
+            continue;
+        }
+        if let Some(m) = t
+            .strip_prefix("Mute:")
+            .or_else(|| t.strip_prefix("Sessiz:"))
+        {
+            let low = m.trim().to_ascii_lowercase();
+            muted = low == "yes" || low == "evet";
+        } else if (t.starts_with("Volume:") || t.starts_with("Ses:")) && vol_pct.is_none() {
+            if let Some(pct_str) = t.split('%').next().and_then(|p| p.split('/').next_back()) {
+                vol_pct = pct_str.trim().parse::<u8>().ok().map(|v| v.min(100));
+            }
+        }
+    }
+    (vol_pct, muted)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1142,11 +1175,11 @@ pub fn parse_audio_sinks_output(raw: &str, default_sink: &str) -> Vec<AudioSinkI
 /// Lists real PulseAudio/PipeWire audio output sinks (empty when unavailable).
 pub fn list_audio_sinks() -> Vec<AudioSinkInfo> {
     let default_sink = Command::new("pactl")
-        .args(["get-default-sink"])
+        .args(["info"])
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .map(|o| parse_pactl_default_sink(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or_default();
     let Ok(out) = Command::new("pactl")
         .args(["list", "sinks", "short"])
@@ -1160,7 +1193,7 @@ pub fn list_audio_sinks() -> Vec<AudioSinkInfo> {
     parse_audio_sinks_output(&String::from_utf8_lossy(&out.stdout), &default_sink)
 }
 
-/// Sets default audio sink via `pactl set-default-sink` and verifies by re-reading `get-default-sink`.
+/// Sets default audio sink via `pactl set-default-sink` and verifies by re-reading `pactl info`.
 pub fn set_default_audio_sink(sink_name: &str) -> Result<String, String> {
     let status = Command::new("pactl")
         .args(["set-default-sink", sink_name])
@@ -1170,14 +1203,129 @@ pub fn set_default_audio_sink(sink_name: &str) -> Result<String, String> {
         return Err(format!("set-default-sink hata kodu: {status}"));
     }
     let verify = Command::new("pactl")
-        .args(["get-default-sink"])
+        .args(["info"])
         .output()
-        .map_err(|e| format!("get-default-sink doğrulanamadı: {e}"))?;
-    let actual = String::from_utf8_lossy(&verify.stdout).trim().to_string();
+        .map_err(|e| format!("pactl info doğrulanamadı: {e}"))?;
+    let actual = parse_pactl_default_sink(&String::from_utf8_lossy(&verify.stdout));
     if actual == sink_name {
         Ok(actual)
     } else {
         Err(format!("Beklenen `{sink_name}`, okunan `{actual}`"))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WifiNetworkInfo {
+    pub ssid: String,
+    pub signal: u8,
+    pub secured: bool,
+    pub active: bool,
+}
+
+/// Parses `nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list` output into deduplicated networks.
+pub fn parse_nmcli_wifi_list(raw: &str) -> Vec<WifiNetworkInfo> {
+    let mut nets: Vec<WifiNetworkInfo> = Vec::new();
+    for line in raw.lines() {
+        // nmcli -t escapes ':' inside fields as '\:'
+        let mut fields: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        let mut chars = line.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                if let Some(next_ch) = chars.next() {
+                    cur.push(next_ch);
+                }
+            } else if ch == ':' {
+                fields.push(std::mem::take(&mut cur));
+            } else {
+                cur.push(ch);
+            }
+        }
+        fields.push(cur);
+        if fields.len() < 4 {
+            continue;
+        }
+        let active = fields[0].trim() == "*";
+        let ssid = fields[1].trim().to_string();
+        if ssid.is_empty() {
+            continue;
+        }
+        let signal = fields[2].trim().parse::<u8>().unwrap_or(0).min(100);
+        let sec = fields[3].trim();
+        let secured = !sec.is_empty() && sec != "--";
+        if let Some(existing) = nets.iter_mut().find(|n| n.ssid == ssid) {
+            if active {
+                existing.active = true;
+            }
+            if signal > existing.signal {
+                existing.signal = signal;
+            }
+            existing.secured |= secured;
+        } else {
+            nets.push(WifiNetworkInfo {
+                ssid,
+                signal,
+                secured,
+                active,
+            });
+        }
+    }
+    nets.sort_by(|a, b| {
+        b.active
+            .cmp(&a.active)
+            .then_with(|| b.signal.cmp(&a.signal))
+    });
+    nets
+}
+
+/// Scans available Wi-Fi networks via `nmcli` without blocking UI when called on a worker thread.
+pub fn scan_wifi_networks() -> Result<Vec<WifiNetworkInfo>, String> {
+    let out = Command::new("nmcli")
+        .args([
+            "-t",
+            "-f",
+            "IN-USE,SSID,SIGNAL,SECURITY",
+            "dev",
+            "wifi",
+            "list",
+            "--rescan",
+            "yes",
+        ])
+        .output()
+        .map_err(|e| format!("nmcli çalıştırılamadı: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "Wi-Fi taraması başarısız".to_string()
+        } else {
+            err
+        });
+    }
+    Ok(parse_nmcli_wifi_list(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Connects to a Wi-Fi SSID via `nmcli` (never logs or persists the password in app state).
+pub fn connect_wifi_network(ssid: &str, password: Option<&str>) -> Result<(), String> {
+    let mut cmd = Command::new("nmcli");
+    cmd.args(["dev", "wifi", "connect", ssid]);
+    if let Some(pw) = password {
+        if !pw.is_empty() {
+            cmd.args(["password", pw]);
+        }
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("nmcli çalıştırılamadı: {e}"))?;
+    if out.status.success() {
+        invalidate_radio_cache();
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            "Wi-Fi bağlantısı başarısız".to_string()
+        } else {
+            err
+        })
     }
 }
 
@@ -1344,6 +1492,38 @@ mod tests {
         assert_eq!(sinks.len(), 1);
         assert_eq!(sinks[0].name, "sink.primary-out");
         assert!(sinks[0].is_default);
+    }
+
+    #[test]
+    fn nmcli_wifi_list_parser_deduplicates_and_handles_escaped_colons() {
+        let raw =
+            " :My\\:HomeNet:65:WPA2\n*:PardusGuest:82:--\n :My\\:HomeNet:78:WPA2\n : :40:WPA2\n";
+        let nets = parse_nmcli_wifi_list(raw);
+        assert_eq!(nets.len(), 2);
+        assert_eq!(nets[0].ssid, "PardusGuest");
+        assert!(nets[0].active);
+        assert!(!nets[0].secured);
+        assert_eq!(nets[1].ssid, "My:HomeNet");
+        assert_eq!(nets[1].signal, 78);
+        assert!(nets[1].secured);
+    }
+
+    #[test]
+    fn pactl_14_turkish_and_english_parsers_work() {
+        let tr_info = "Sunucu Adı: pulseaudio\nVarsayılan Alıcı: sink.primary-out\n";
+        assert_eq!(parse_pactl_default_sink(tr_info), "sink.primary-out");
+        let en_info = "Server Name: pulseaudio\nDefault Sink: alsa_output.virt\n";
+        assert_eq!(parse_pactl_default_sink(en_info), "alsa_output.virt");
+
+        let tr_list = "Alıcı #0\n\tAd: sink.primary-out\n\tSessiz: hayır\n\tSes: front-left: 36044 /  55% / -15,58 dB\nAlıcı #1\n\tAd: sink.fake.sco\n\tSessiz: evet\n";
+        assert_eq!(
+            parse_pactl_sink_state(tr_list, "sink.primary-out"),
+            (Some(55), false)
+        );
+        assert_eq!(
+            parse_pactl_sink_state(tr_list, "sink.fake.sco"),
+            (None, true)
+        );
     }
 
     #[test]

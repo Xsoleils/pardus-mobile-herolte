@@ -420,6 +420,143 @@ fn build_ui(app: &Application) {
         use_ricing,
         Some("ricing-status-info"),
     ));
+
+    // Wi-Fi scan & connect card (non-blocking background thread)
+    let wifi_scan_card = GtkBox::new(Orientation::Vertical, 8);
+    wifi_scan_card.add_css_class("pure-card");
+    if use_ricing {
+        wifi_scan_card.add_css_class("ricing-card");
+    }
+    let scan_hdr = GtkBox::new(Orientation::Horizontal, 8);
+    let scan_title = Label::new(Some("Yakındaki Wi-Fi Ağları"));
+    scan_title.set_xalign(0.0);
+    scan_title.set_hexpand(true);
+    scan_title.add_css_class("pure-card-title");
+    let scan_btn = Button::with_label("Tara");
+    scan_btn.set_size_request(72, 48);
+    if use_ricing {
+        scan_btn.add_css_class("ricing-accent");
+    }
+    scan_hdr.append(&scan_title);
+    scan_hdr.append(&scan_btn);
+    let scan_status = Label::new(Some("Taramak için dokunun"));
+    scan_status.set_xalign(0.0);
+    scan_status.set_wrap(true);
+    scan_status.add_css_class("pure-card-sub");
+    let scan_list = GtkBox::new(Orientation::Vertical, 6);
+    wifi_scan_card.append(&scan_hdr);
+    wifi_scan_card.append(&scan_status);
+    wifi_scan_card.append(&scan_list);
+
+    {
+        let st_lbl = scan_status.clone();
+        let list_box = scan_list.clone();
+        let btn_c = scan_btn.clone();
+        let net_ui_c = Rc::clone(&net_ui);
+        scan_btn.connect_clicked(move |_| {
+            btn_c.set_sensitive(false);
+            st_lbl.set_text("Taranıyor...");
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(pardus_pure_core::system::scan_wifi_networks());
+            });
+            let st_lbl2 = st_lbl.clone();
+            let list_box2 = list_box.clone();
+            let btn2 = btn_c.clone();
+            let net_ui2 = Rc::clone(&net_ui_c);
+            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+                match rx.try_recv() {
+                    Ok(res) => {
+                        btn2.set_sensitive(true);
+                        while let Some(child) = list_box2.first_child() {
+                            list_box2.remove(&child);
+                        }
+                        match res {
+                            Ok(nets) if nets.is_empty() => {
+                                st_lbl2.set_text("Ağ bulunamadı veya Wi-Fi donanımı yok");
+                            }
+                            Ok(nets) => {
+                                st_lbl2.set_text(&format!("{} ağ bulundu", nets.len()));
+                                for net in nets.into_iter().take(6) {
+                                    let row = GtkBox::new(Orientation::Horizontal, 8);
+                                    let lbl = Label::new(Some(&format!(
+                                        "{} ({}%{})",
+                                        net.ssid,
+                                        net.signal,
+                                        if net.secured { ", Korumalı" } else { "" }
+                                    )));
+                                    lbl.set_xalign(0.0);
+                                    lbl.set_hexpand(true);
+                                    lbl.add_css_class("pure-card-sub");
+                                    let cbtn = Button::with_label(if net.active {
+                                        "Bağlı"
+                                    } else {
+                                        "Bağlan"
+                                    });
+                                    cbtn.set_size_request(76, 48);
+                                    cbtn.set_sensitive(!net.active);
+                                    if use_ricing {
+                                        cbtn.add_css_class(if net.active {
+                                            "ricing-accent"
+                                        } else {
+                                            "ricing-button"
+                                        });
+                                    }
+                                    if !net.active {
+                                        let ssid_c = net.ssid.clone();
+                                        let st3 = st_lbl2.clone();
+                                        let nui3 = Rc::clone(&net_ui2);
+                                        cbtn.connect_clicked(move |_| {
+                                            st3.set_text(&format!("{ssid_c} bağlanılıyor..."));
+                                            let ssid_bg = ssid_c.clone();
+                                            let (ctx, crx) = std::sync::mpsc::channel();
+                                            std::thread::spawn(move || {
+                                                let _ = ctx.send(
+                                                    pardus_pure_core::system::connect_wifi_network(
+                                                        &ssid_bg, None,
+                                                    ),
+                                                );
+                                            });
+                                            let st4 = st3.clone();
+                                            let nui4 = Rc::clone(&nui3);
+                                            gtk4::glib::timeout_add_local(
+                                                std::time::Duration::from_millis(50),
+                                                move || match crx.try_recv() {
+                                                    Ok(Ok(())) => {
+                                                        st4.set_text("Bağlandı");
+                                                        trigger_net_refresh(&nui4);
+                                                        gtk4::glib::ControlFlow::Break
+                                                    }
+                                                    Ok(Err(err)) => {
+                                                        st4.set_text(&format!(
+                                                            "Bağlanılamadı: {err}"
+                                                        ));
+                                                        gtk4::glib::ControlFlow::Break
+                                                    }
+                                                    Err(_) => gtk4::glib::ControlFlow::Continue,
+                                                },
+                                            );
+                                        });
+                                    }
+                                    row.append(&lbl);
+                                    row.append(&cbtn);
+                                    list_box2.append(&row);
+                                }
+                            }
+                            Err(err) => st_lbl2.set_text(&format!("Tarama yapılamadı: {err}")),
+                        }
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                    Err(_) => {
+                        btn2.set_sensitive(true);
+                        gtk4::glib::ControlFlow::Break
+                    }
+                }
+            });
+        });
+    }
+    net_page.append(&wifi_scan_card);
     let net_scroll = ScrolledWindow::new();
     net_scroll.set_child(Some(&net_page));
     stack.add_named(&net_scroll, Some("ag"));
