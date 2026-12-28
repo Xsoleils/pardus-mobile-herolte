@@ -835,6 +835,160 @@ pub fn set_osk_visible_async(visible: bool) {
     }
 }
 
+/// Reads `PRETTY_NAME` from an os-release file, falling back to `"Linux (Bilinmiyor)"`.
+pub fn read_os_pretty_name_from(path: &Path) -> String {
+    if let Ok(raw) = fs::read_to_string(path) {
+        for line in raw.lines() {
+            if let Some(rest) = line.strip_prefix("PRETTY_NAME=") {
+                let cleaned = rest.trim().trim_matches('"').trim();
+                if !cleaned.is_empty() {
+                    return cleaned.to_string();
+                }
+            }
+        }
+    }
+    "Linux (Bilinmiyor)".to_string()
+}
+
+/// Reads host `PRETTY_NAME` from `/etc/os-release`.
+pub fn read_os_pretty_name() -> String {
+    read_os_pretty_name_from(Path::new("/etc/os-release"))
+}
+
+/// Parses `ip -o -4 addr show up` output into `(interface_name, cidr)`, preferring USB/RNDIS
+/// when present and ignoring loopback (`lo`).
+pub fn parse_primary_ipv4_from_ip_output(ip_out: &str) -> Option<(String, String)> {
+    let mut first_non_lo: Option<(String, String)> = None;
+    for line in ip_out.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        // Format: `2: usb0    inet 10.15.19.82/24 brd ...`
+        let Some(inet_idx) = parts.iter().position(|&p| p == "inet") else {
+            continue;
+        };
+        if parts.len() <= inet_idx + 1 || parts.len() < 2 {
+            continue;
+        }
+        let iface = parts[1].trim_end_matches(':');
+        if iface == "lo" {
+            continue;
+        }
+        let cidr = parts[inet_idx + 1].to_string();
+        if iface.starts_with("usb") || iface.starts_with("rndis") {
+            return Some((iface.to_string(), cidr));
+        }
+        if first_non_lo.is_none() {
+            first_non_lo = Some((iface.to_string(), cidr));
+        }
+    }
+    first_non_lo
+}
+
+/// Discovers the active primary IPv4 interface from the live host network stack.
+pub fn read_primary_network_info() -> (String, String) {
+    if let Ok(out) = Command::new("ip")
+        .args(["-o", "-4", "addr", "show", "up"])
+        .output()
+    {
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if let Some((iface, cidr)) = parse_primary_ipv4_from_ip_output(&stdout) {
+                let label = if iface.starts_with("usb") || iface.starts_with("rndis") {
+                    format!("USB Ağ ({iface})")
+                } else {
+                    format!("Ağ Arayüzü ({iface})")
+                };
+                return (label, cidr);
+            }
+        }
+    }
+    (
+        "Ağ Arayüzü".to_string(),
+        "Bağlı değil / Kullanılamıyor".to_string(),
+    )
+}
+
+/// Reads active display resolution from DRM sysfs or fb0 virtual_size without hardcoding hardware.
+pub fn read_display_summary_from(drm_dir: &Path, fb_virtual_size: &Path) -> String {
+    if let Ok(entries) = fs::read_dir(drm_dir) {
+        let mut names: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        names.sort();
+        for p in names {
+            let status_path = p.join("status");
+            let modes_path = p.join("modes");
+            if let Ok(st) = fs::read_to_string(&status_path) {
+                if st.trim() == "connected" {
+                    if let Ok(modes) = fs::read_to_string(&modes_path) {
+                        if let Some(first_mode) =
+                            modes.lines().map(str::trim).find(|l| !l.is_empty())
+                        {
+                            return format!("Wayland / DRM ({first_mode})");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(fb) = fs::read_to_string(fb_virtual_size) {
+        let parts: Vec<&str> = fb.trim().split(',').collect();
+        if parts.len() == 2 && !parts[0].is_empty() && !parts[1].is_empty() {
+            return format!("Wayland / Framebuffer ({}×{})", parts[0], parts[1]);
+        }
+    }
+    "Wayland (Sanal / Headless)".to_string()
+}
+
+/// Reads host display summary from `/sys/class/drm` and `/sys/class/graphics/fb0/virtual_size`.
+pub fn read_display_summary() -> String {
+    read_display_summary_from(
+        Path::new("/sys/class/drm"),
+        Path::new("/sys/class/graphics/fb0/virtual_size"),
+    )
+}
+
+/// Reads default audio sink name, volume percentage, and mute state from `pactl`.
+/// Returns `(sink_description, Some(volume_pct), muted)` when available, or
+/// `("Ses sunucusu kullanılamıyor", None, false)` when `pactl`/daemon is absent.
+pub fn read_audio_summary() -> (String, Option<u8>, bool) {
+    let Ok(sink_out) = Command::new("pactl").args(["get-default-sink"]).output() else {
+        return (
+            "Ses sunucusu kullanılamıyor (pactl yok)".to_string(),
+            None,
+            false,
+        );
+    };
+    if !sink_out.status.success() {
+        return ("Ses sunucusu etkin değil".to_string(), None, false);
+    }
+    let sink_name = String::from_utf8_lossy(&sink_out.stdout).trim().to_string();
+    let vol_pct = Command::new("pactl")
+        .args(["get-sink-volume", "@DEFAULT_SINK@"])
+        .output()
+        .ok()
+        .and_then(|o| {
+            let txt = String::from_utf8_lossy(&o.stdout);
+            txt.split('%')
+                .next()
+                .and_then(|prefix| prefix.split_whitespace().last())
+                .and_then(|num| num.parse::<u8>().ok())
+        });
+    let muted = Command::new("pactl")
+        .args(["get-sink-mute", "@DEFAULT_SINK@"])
+        .output()
+        .ok()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .to_ascii_lowercase()
+                .contains("yes")
+        })
+        .unwrap_or(false);
+    let label = if sink_name.is_empty() {
+        "Varsayılan ses çıkışı yok".to_string()
+    } else {
+        sink_name
+    };
+    (label, vol_pct, muted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -891,6 +1045,70 @@ mod tests {
         );
         fs::write(&prof, "samsung/herolte\n").unwrap();
         assert_eq!(read_device_label_from(&prof, &dt), "samsung/herolte");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn os_pretty_name_parses_os_release_and_handles_missing() {
+        let dir = std::env::temp_dir().join("pardus_pure_os_release");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let osr = dir.join("os-release");
+        assert_eq!(read_os_pretty_name_from(&osr), "Linux (Bilinmiyor)");
+        fs::write(
+            &osr,
+            "NAME=\"Debian GNU/Linux\"\nPRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_os_pretty_name_from(&osr),
+            "Debian GNU/Linux 13 (trixie)"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn primary_ipv4_prefers_usb_and_ignores_loopback() {
+        let lo_only = "1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever\n";
+        assert_eq!(parse_primary_ipv4_from_ip_output(lo_only), None);
+
+        let qemu_net = "1: lo    inet 127.0.0.1/8 scope host lo\n2: enp0s2    inet 10.0.2.15/24 brd 10.0.2.255 scope global dynamic enp0s2\n";
+        assert_eq!(
+            parse_primary_ipv4_from_ip_output(qemu_net),
+            Some(("enp0s2".to_string(), "10.0.2.15/24".to_string()))
+        );
+
+        let s7_usb = "1: lo    inet 127.0.0.1/8 scope host lo\n3: wlan0    inet 192.168.1.50/24 scope global wlan0\n5: usb0    inet 10.15.19.82/24 scope global usb0\n";
+        assert_eq!(
+            parse_primary_ipv4_from_ip_output(s7_usb),
+            Some(("usb0".to_string(), "10.15.19.82/24".to_string()))
+        );
+    }
+
+    #[test]
+    fn display_summary_reads_drm_fb0_or_headless() {
+        let dir = std::env::temp_dir().join("pardus_pure_disp_summary");
+        let _ = fs::remove_dir_all(&dir);
+        let drm = dir.join("drm");
+        let fb0 = dir.join("virtual_size");
+        assert_eq!(
+            read_display_summary_from(&drm, &fb0),
+            "Wayland (Sanal / Headless)"
+        );
+
+        fs::create_dir_all(drm.join("card0-DSI-1")).unwrap();
+        fs::write(&fb0, "1440,2560\n").unwrap();
+        assert_eq!(
+            read_display_summary_from(&drm, &fb0),
+            "Wayland / Framebuffer (1440×2560)"
+        );
+
+        fs::write(drm.join("card0-DSI-1/status"), "connected\n").unwrap();
+        fs::write(drm.join("card0-DSI-1/modes"), "1440x2560\n").unwrap();
+        assert_eq!(
+            read_display_summary_from(&drm, &fb0),
+            "Wayland / DRM (1440x2560)"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

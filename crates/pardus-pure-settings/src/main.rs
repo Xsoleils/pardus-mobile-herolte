@@ -413,9 +413,10 @@ fn build_ui(app: &Application) {
         *cell.borrow_mut() = Some(Rc::clone(&net_ui));
     });
     trigger_net_refresh(&net_ui);
+    let (net_label, net_val) = pardus_pure_core::system::read_primary_network_info();
     net_page.append(&make_info_card(
-        "USB Ağ (RNDIS)",
-        "10.15.19.82 / 24",
+        &net_label,
+        &net_val,
         use_ricing,
         Some("ricing-status-info"),
     ));
@@ -446,17 +447,17 @@ fn build_ui(app: &Application) {
     br_card.append(&br_scale);
     disp_page.append(&br_card);
     disp_page.append(&make_info_card(
-        "Ekran & GPU",
-        "1440×2560 AMOLED • ARM Mali-T880 (60 Hz)",
+        "Ekran & Görüntü",
+        &pardus_pure_core::system::read_display_summary(),
         use_ricing,
         Some("ricing-status-info"),
     ));
     disp_page.append(&make_info_card(
         "Tema",
         if use_ricing {
-            "Pardus Ricing Prototype — Matte Slate & Rose (#8C646B)"
+            "Pardus Matte Slate & Rose (design-tokens.json)"
         } else {
-            "Pardus Pure — Obsidyen & Altın (#F5A623)"
+            "Pardus Pure — Obsidyen & Altın"
         },
         use_ricing,
         Some("ricing-status-info"),
@@ -471,6 +472,18 @@ fn build_ui(app: &Application) {
     audio_page.set_margin_bottom(14);
     audio_page.set_margin_start(14);
     audio_page.set_margin_end(14);
+    let (audio_sink_label, audio_vol_opt, audio_muted) =
+        pardus_pure_core::system::read_audio_summary();
+    audio_page.append(&make_info_card(
+        "Ses Çıkışı",
+        &audio_sink_label,
+        use_ricing,
+        Some(if audio_vol_opt.is_some() {
+            "ricing-status-ok"
+        } else {
+            "ricing-status-warn"
+        }),
+    ));
     let vol_card = GtkBox::new(Orientation::Vertical, 8);
     vol_card.add_css_class("pure-card");
     if use_ricing {
@@ -480,7 +493,8 @@ fn build_ui(app: &Application) {
     vol_lbl.set_xalign(0.0);
     vol_lbl.add_css_class("pure-card-title");
     let vol_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 5.0);
-    vol_scale.set_value(70.0);
+    vol_scale.set_value(f64::from(audio_vol_opt.unwrap_or(0)));
+    vol_scale.set_sensitive(audio_vol_opt.is_some());
     vol_scale.set_draw_value(false);
     vol_scale.connect_value_changed(|s| {
         let _ = Command::new("pactl")
@@ -499,7 +513,7 @@ fn build_ui(app: &Application) {
     audio_page.append(&make_toggle_card(
         "Sessiz Mod",
         "Tüm ses çıkışlarını sustur",
-        false,
+        audio_muted,
         use_ricing,
         Some("ricing-status-info"),
         |mute| {
@@ -523,7 +537,7 @@ fn build_ui(app: &Application) {
     sys_page.set_margin_end(14);
     sys_page.append(&make_info_card(
         "İşletim Sistemi",
-        "Pardus GNU/Linux 23 (yirmiuc) Mobile — Pure Rust",
+        &pardus_pure_core::system::read_os_pretty_name(),
         use_ricing,
         Some("ricing-status-info"),
     ));
