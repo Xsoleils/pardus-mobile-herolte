@@ -764,6 +764,29 @@ where
     }
 }
 
+/// Registers a push callback invoked on the background bus worker whenever NetworkManager or
+/// BlueZ `PropertiesChanged` / `NameOwnerChanged` alters the deduplicated radio state.
+pub fn subscribe_radio_health_changes<F>(on_change: F)
+where
+    F: Fn(RadioHealth) + Send + Sync + 'static,
+{
+    #[cfg(feature = "zbus-backend")]
+    {
+        if let Ok(facade) = clone_bus_facade() {
+            facade.worker.subscribe_radio_changes(move |snap| {
+                let write_err =
+                    resolve_write_error_for_snapshot(last_write_error_slot(), Ok(&snap));
+                let health = radio_health_from_snapshot(Ok(&snap), write_err);
+                on_change(health);
+            });
+        }
+    }
+    #[cfg(not(feature = "zbus-backend"))]
+    {
+        let _ = on_change;
+    }
+}
+
 #[cfg(any(test, not(feature = "zbus-backend")))]
 fn run_command_async<F>(mut cmd: Command, on_complete: F)
 where

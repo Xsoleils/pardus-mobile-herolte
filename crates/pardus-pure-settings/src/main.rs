@@ -11,7 +11,8 @@ use gtk4::{
 use pardus_pure_core::system::{
     collect_status, get_brightness_percent, has_saved_wifi_profile, read_local_clock_status,
     request_radio_health_async, set_audio_mute, set_audio_volume_percent, set_brightness_percent,
-    shutdown_system_bus, toggle_bluetooth_async, toggle_wifi_async, RadioHealth,
+    shutdown_system_bus, subscribe_radio_health_changes, toggle_bluetooth_async, toggle_wifi_async,
+    RadioHealth,
 };
 use pardus_pure_core::theme::{APP_GTK4_CSS, RICING_GTK4_CSS};
 use std::cell::{Cell, RefCell};
@@ -543,6 +544,15 @@ fn build_ui(app: &Application) {
         *cell.borrow_mut() = Some(Rc::clone(&net_ui));
     });
     trigger_net_refresh(&net_ui);
+    subscribe_radio_health_changes(move |health| {
+        post_to_gtk_main(move || {
+            SETTINGS_NET_TARGET.with(|cell| {
+                if let Some(ui) = cell.borrow().as_ref() {
+                    apply_radio_health_to_ui(ui, &health);
+                }
+            });
+        });
+    });
     let (net_label, net_val) = pardus_pure_core::system::read_primary_network_info();
     net_page.append(&make_info_card(
         &net_label,

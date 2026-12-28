@@ -10,8 +10,8 @@ use pardus_pure_core::apps::DOCK_APPS;
 use pardus_pure_core::system::{
     get_brightness_percent, has_backlight_control, read_audio_summary, read_battery,
     request_radio_health_async, set_audio_mute, set_audio_volume_percent,
-    set_brightness_percent_verified, take_screenshot, toggle_bluetooth_async, toggle_wifi_async,
-    RadioHealth,
+    set_brightness_percent_verified, subscribe_radio_health_changes, take_screenshot,
+    toggle_bluetooth_async, toggle_wifi_async, RadioHealth,
 };
 
 use crate::{init_layer, logical_display_size, make_rgba_window, ShellState};
@@ -69,6 +69,9 @@ enum ShadeAsyncMsg {
         bt_gen_snap: u64,
         health: RadioHealth,
     },
+    PushSync {
+        health: RadioHealth,
+    },
     BrightnessReadback {
         pct: u8,
     },
@@ -101,6 +104,42 @@ fn format_wifi_tile_label(enabled: bool, ssid: &str) -> String {
     }
 }
 
+fn apply_wifi_health_to_shade(t: &ShadeAsyncTarget, health: &RadioHealth) {
+    match &health.wifi_enabled {
+        Ok(w) => {
+            t.state.borrow_mut().wifi_on = *w;
+            set_active_class(&t.btn_wifi, *w);
+            let ssid = health.wifi_ssid.as_deref().unwrap_or("");
+            t.lbl_wifi.set_text(&format_wifi_tile_label(*w, ssid));
+            if *w && ssid.is_empty() {
+                t.btn_wifi
+                    .set_tooltip_text(Some("Wi-Fi açık • Bağlı değil"));
+            } else if *w {
+                t.btn_wifi.set_tooltip_text(Some(ssid));
+            } else {
+                t.btn_wifi.set_tooltip_text(Some("Wi-Fi kapalı"));
+            }
+        }
+        Err(err_msg) => {
+            t.lbl_wifi.set_text("Wi-Fi");
+            t.btn_wifi.set_tooltip_text(Some(err_msg.as_str()));
+        }
+    }
+}
+
+fn apply_bt_health_to_shade(t: &ShadeAsyncTarget, health: &RadioHealth) {
+    match &health.bt_powered {
+        Ok(b) => {
+            t.state.borrow_mut().bt_on = *b;
+            set_active_class(&t.btn_bt, *b);
+            t.btn_bt.set_tooltip_text(None);
+        }
+        Err(err_msg) => {
+            t.btn_bt.set_tooltip_text(Some(err_msg.as_str()));
+        }
+    }
+}
+
 fn dispatch_shade_async(msg: ShadeAsyncMsg) {
     crate::post_to_gtk_main(move || {
         SHADE_ASYNC_TARGET.with(|cell| {
@@ -117,40 +156,16 @@ fn dispatch_shade_async(msg: ShadeAsyncMsg) {
                 } => {
                     if t.sync_gen.get() == seq {
                         if t.wifi_gen.get() == wifi_gen_snap {
-                            match &health.wifi_enabled {
-                                Ok(w) => {
-                                    t.state.borrow_mut().wifi_on = *w;
-                                    set_active_class(&t.btn_wifi, *w);
-                                    let ssid = health.wifi_ssid.as_deref().unwrap_or("");
-                                    t.lbl_wifi.set_text(&format_wifi_tile_label(*w, ssid));
-                                    if *w && ssid.is_empty() {
-                                        t.btn_wifi
-                                            .set_tooltip_text(Some("Wi-Fi açık • Bağlı değil"));
-                                    } else if *w {
-                                        t.btn_wifi.set_tooltip_text(Some(ssid));
-                                    } else {
-                                        t.btn_wifi.set_tooltip_text(Some("Wi-Fi kapalı"));
-                                    }
-                                }
-                                Err(err_msg) => {
-                                    t.lbl_wifi.set_text("Wi-Fi");
-                                    t.btn_wifi.set_tooltip_text(Some(err_msg.as_str()));
-                                }
-                            }
+                            apply_wifi_health_to_shade(t, &health);
                         }
                         if t.bt_gen.get() == bt_gen_snap {
-                            match &health.bt_powered {
-                                Ok(b) => {
-                                    t.state.borrow_mut().bt_on = *b;
-                                    set_active_class(&t.btn_bt, *b);
-                                    t.btn_bt.set_tooltip_text(None);
-                                }
-                                Err(err_msg) => {
-                                    t.btn_bt.set_tooltip_text(Some(err_msg.as_str()));
-                                }
-                            }
+                            apply_bt_health_to_shade(t, &health);
                         }
                     }
+                }
+                ShadeAsyncMsg::PushSync { health } => {
+                    apply_wifi_health_to_shade(t, &health);
+                    apply_bt_health_to_shade(t, &health);
                 }
                 ShadeAsyncMsg::BrightnessReadback { pct } => {
                     t.syncing_br.set(true);
@@ -689,6 +704,9 @@ pub fn build_shade(
             is_muted: Rc::clone(&is_muted),
             state: Rc::clone(state),
         });
+    });
+    subscribe_radio_health_changes(|health| {
+        dispatch_shade_async(ShadeAsyncMsg::PushSync { health });
     });
 
     let (night_col, btn_night) = make_qs_tile("night-light-symbolic", "Gece Işığı");

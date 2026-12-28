@@ -96,6 +96,7 @@ pub fn properties_changed_invalidates_radio(iface: &str) -> bool {
         iface,
         "org.freedesktop.NetworkManager"
             | "org.freedesktop.NetworkManager.Device.Wireless"
+            | "org.freedesktop.NetworkManager.Connection.Active"
             | "org.bluez.Adapter1"
     )
 }
@@ -295,6 +296,13 @@ const CLOSE_NOT_STARTED: u8 = 0;
 const CLOSE_RUNNING: u8 = 1;
 const CLOSE_COMPLETED: u8 = 2;
 
+type RadioSubscriber = Box<dyn Fn(RadioSnapshot) + Send + Sync>;
+type RadioStateKey = (
+    Result<bool, SystemBusError>,
+    Result<String, SystemBusError>,
+    Result<bool, SystemBusError>,
+);
+
 /// Dedicated background worker ensuring the GTK main thread never blocks on D-Bus I/O.
 pub struct BackgroundBusWorker {
     tx: mpsc::Sender<BusRequest>,
@@ -302,6 +310,7 @@ pub struct BackgroundBusWorker {
     stop: Arc<AtomicBool>,
     done: Arc<(StdMutex<WorkerDoneState>, Condvar)>,
     dispatch_gate: Arc<StdMutex<WorkerGateState>>,
+    subscribers: Arc<StdMutex<Vec<RadioSubscriber>>>,
     close_fn: Box<dyn Fn() + Send + Sync>,
     close_state: (StdMutex<u8>, Condvar),
     handle: StdMutex<Option<thread::JoinHandle<()>>>,
@@ -316,13 +325,16 @@ impl BackgroundBusWorker {
         let stop = Arc::new(AtomicBool::new(false));
         let done = Arc::new((StdMutex::new(WorkerDoneState::default()), Condvar::new()));
         let dispatch_gate = Arc::new(StdMutex::new(WorkerGateState::default()));
+        let subscribers: Arc<StdMutex<Vec<RadioSubscriber>>> = Arc::new(StdMutex::new(Vec::new()));
         let worker_dirty = Arc::clone(&dirty);
         let worker_stop = Arc::clone(&stop);
         let worker_done = Arc::clone(&done);
         let worker_gate = Arc::clone(&dispatch_gate);
+        let worker_subs = Arc::clone(&subscribers);
 
         let handle = thread::spawn(move || {
             let mut cached: Option<RadioSnapshot> = None;
+            let mut last_pushed: Option<RadioStateKey> = None;
             let compute_radio = |cached: &mut Option<RadioSnapshot>| -> RadioSnapshot {
                 let now = Instant::now();
                 let invalidated = worker_dirty.swap(false, Ordering::SeqCst);
@@ -412,6 +424,26 @@ impl BackgroundBusWorker {
                         {
                             cached = None;
                             worker_dirty.store(true, Ordering::SeqCst);
+                            let has_subs =
+                                worker_subs.lock().map(|g| !g.is_empty()).unwrap_or(false);
+                            if has_subs {
+                                let snap = compute_radio(&mut cached);
+                                let key = (
+                                    snap.wifi_enabled.clone(),
+                                    snap.wifi_ssid.clone(),
+                                    snap.bt_powered.clone(),
+                                );
+                                if last_pushed.as_ref() != Some(&key) {
+                                    last_pushed = Some(key);
+                                    if let Ok(subs) = worker_subs.lock() {
+                                        for sub in subs.iter() {
+                                            let _ = std::panic::catch_unwind(
+                                                std::panic::AssertUnwindSafe(|| sub(snap.clone())),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     BusRequest::InvalidateCache => {
@@ -449,9 +481,19 @@ impl BackgroundBusWorker {
             stop,
             done,
             dispatch_gate,
+            subscribers,
             close_fn: Box::new(move || backend.close_connections()),
             close_state: (StdMutex::new(CLOSE_NOT_STARTED), Condvar::new()),
             handle: StdMutex::new(Some(handle)),
+        }
+    }
+
+    pub fn subscribe_radio_changes<F>(&self, cb: F)
+    where
+        F: Fn(RadioSnapshot) + Send + Sync + 'static,
+    {
+        if let Ok(mut guard) = self.subscribers.lock() {
+            guard.push(Box::new(cb));
         }
     }
 
@@ -1040,6 +1082,7 @@ pub fn run_signal_subscription_loop_with<F>(
 {
     let mut coalescer = SignalCoalescer::new(SIGNAL_DEBOUNCE);
     let mut backoff = LISTENER_BACKOFF_INITIAL;
+    let mut is_reconnect = false;
     let Ok(rules) = build_radio_match_rules() else {
         return;
     };
@@ -1096,8 +1139,15 @@ pub fn run_signal_subscription_loop_with<F>(
             continue;
         }
 
-        // Subscription succeeded: reset reconnect backoff.
+        // Subscription succeeded: reset reconnect backoff and re-sync if this was a reconnect.
         backoff = LISTENER_BACKOFF_INITIAL;
+        if is_reconnect {
+            dirty.store(true, Ordering::SeqCst);
+            let _ = tx.send(BusRequest::NotifyPropertiesChanged {
+                iface: NM_BUS_NAME.to_string(),
+            });
+        }
+        is_reconnect = true;
 
         let iter = MessageIterator::from(&conn);
         for item in iter {
@@ -2973,5 +3023,74 @@ mod tests {
             assert!(state.system.is_none());
             assert!(state.session.is_none());
         }
+    }
+
+    #[test]
+    fn radio_subscribers_receive_deduplicated_push_on_properties_changed() {
+        struct ToggleWifiBackend(Arc<AtomicBool>);
+        impl SystemBackend for ToggleWifiBackend {
+            fn read_wifi_enabled(&self) -> Result<bool, SystemBusError> {
+                Ok(self.0.load(Ordering::SeqCst))
+            }
+            fn set_wifi_enabled(&self, enabled: bool) -> Result<(), SystemBusError> {
+                self.0.store(enabled, Ordering::SeqCst);
+                Ok(())
+            }
+            fn read_wifi_ssid(&self) -> Result<String, SystemBusError> {
+                Ok(if self.0.load(Ordering::SeqCst) {
+                    "TestNet".to_string()
+                } else {
+                    String::new()
+                })
+            }
+            #[cfg(feature = "zbus-backend")]
+            fn discover_bt_adapters(&self) -> Result<Vec<String>, SystemBusError> {
+                Ok(vec!["/org/bluez/hci0".to_string()])
+            }
+            fn read_bt_powered(&self) -> Result<bool, SystemBusError> {
+                Ok(true)
+            }
+            fn set_bt_powered(&self, _powered: bool) -> Result<(), SystemBusError> {
+                Ok(())
+            }
+            fn resolve_session_path(&self, _pid: u32) -> Result<String, SystemBusError> {
+                Ok("/org/freedesktop/login1/session/_1".to_string())
+            }
+            fn set_brightness_logind(
+                &self,
+                _s: &str,
+                _n: &str,
+                _r: u32,
+            ) -> Result<(), SystemBusError> {
+                Ok(())
+            }
+            fn set_osk_visible(&self, _visible: bool) -> Result<(), SystemBusError> {
+                Ok(())
+            }
+            fn get_osk_visible(&self) -> Result<bool, SystemBusError> {
+                Ok(false)
+            }
+        }
+
+        let wifi_on = Arc::new(AtomicBool::new(true));
+        let worker = BackgroundBusWorker::spawn(ToggleWifiBackend(Arc::clone(&wifi_on)));
+        let (tx, rx) = mpsc::channel();
+        worker.subscribe_radio_changes(move |snap| {
+            let _ = tx.send(snap.wifi_enabled);
+        });
+
+        worker.mark_properties_changed("org.freedesktop.NetworkManager");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), Ok(true));
+
+        // Identical state on second signal must be deduplicated (no redundant UI push).
+        worker.mark_properties_changed("org.freedesktop.NetworkManager.Device.Wireless");
+        assert!(rx.recv_timeout(Duration::from_millis(80)).is_err());
+
+        // Real state change on Connection.Active must push immediately.
+        wifi_on.store(false, Ordering::SeqCst);
+        worker.mark_properties_changed("org.freedesktop.NetworkManager.Connection.Active");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), Ok(false));
+
+        worker.shutdown();
     }
 }
