@@ -480,16 +480,53 @@ fn build_ui(app: &Application) {
     audio_page.set_margin_end(14);
     let (audio_sink_label, audio_vol_opt, audio_muted) =
         pardus_pure_core::system::read_audio_summary();
-    audio_page.append(&make_info_card(
-        "Ses Çıkışı",
-        &audio_sink_label,
-        use_ricing,
-        Some(if audio_vol_opt.is_some() {
+    let sinks_card = GtkBox::new(Orientation::Vertical, 8);
+    sinks_card.add_css_class("pure-card");
+    if use_ricing {
+        sinks_card.add_css_class("ricing-card");
+    }
+    let sink_title = Label::new(Some("Ses Çıkışı"));
+    sink_title.set_xalign(0.0);
+    sink_title.add_css_class("pure-card-title");
+    let sink_status_lbl = Label::new(Some(&audio_sink_label));
+    sink_status_lbl.set_xalign(0.0);
+    sink_status_lbl.add_css_class("pure-card-sub");
+    if use_ricing {
+        sink_status_lbl.add_css_class(if audio_vol_opt.is_some() {
             "ricing-status-ok"
         } else {
             "ricing-status-warn"
-        }),
-    ));
+        });
+    }
+    sinks_card.append(&sink_title);
+    sinks_card.append(&sink_status_lbl);
+
+    let real_sinks = pardus_pure_core::system::list_audio_sinks();
+    if !real_sinks.is_empty() {
+        let sink_btn_row = GtkBox::new(Orientation::Horizontal, 8);
+        for sk in real_sinks {
+            let btn = Button::with_label(&sk.name);
+            btn.set_size_request(-1, 48);
+            if use_ricing {
+                btn.add_css_class(if sk.is_default {
+                    "ricing-accent"
+                } else {
+                    "ricing-button"
+                });
+            }
+            let name_clone = sk.name.clone();
+            let lbl_clone = sink_status_lbl.clone();
+            btn.connect_clicked(move |_| {
+                match pardus_pure_core::system::set_default_audio_sink(&name_clone) {
+                    Ok(actual) => lbl_clone.set_text(&format!("{actual} (Doğrulandı)")),
+                    Err(err) => lbl_clone.set_text(&format!("Değiştirilemedi: {err}")),
+                }
+            });
+            sink_btn_row.append(&btn);
+        }
+        sinks_card.append(&sink_btn_row);
+    }
+    audio_page.append(&sinks_card);
     let vol_card = GtkBox::new(Orientation::Vertical, 8);
     vol_card.add_css_class("pure-card");
     if use_ricing {
@@ -575,21 +612,78 @@ fn build_ui(app: &Application) {
             "ricing-status-warn"
         }),
     ));
-    sys_page.append(&make_info_card(
-        "Pil & Sıcaklık",
-        &format!(
-            "%{} {} • SoC {:.1}°C",
-            status.battery_pct,
-            if status.battery_charging {
-                "(Şarj Oluyor)"
-            } else {
-                "(Pil)"
-            },
-            status.soc_temp_c
-        ),
-        use_ricing,
-        Some("ricing-status-info"),
-    ));
+    let format_bat_text = || {
+        let bat = pardus_pure_core::system::read_battery_telemetry();
+        if !bat.has_battery {
+            match bat.external_power_online {
+                Some(true) => "Pil bulunamadı • Harici Güç: Bağlı".to_string(),
+                _ => "Pil bulunamadı / Desteklenmiyor".to_string(),
+            }
+        } else {
+            let pct = bat
+                .capacity_pct
+                .map(|p| format!("%{p}"))
+                .unwrap_or_else(|| "Bilinmiyor".to_string());
+            let st = bat.status.unwrap_or_else(|| "Bilinmiyor".to_string());
+            let volt = bat
+                .voltage_v
+                .map(|v| format!(" • {v:.2} V"))
+                .unwrap_or_default();
+            let ext = match bat.external_power_online {
+                Some(true) => " • AC/USB: Bağlı",
+                Some(false) => " • AC/USB: Yok",
+                None => "",
+            };
+            format!("{pct} ({st}){volt}{ext}")
+        }
+    };
+    let bat_card = GtkBox::new(Orientation::Vertical, 4);
+    bat_card.add_css_class("pure-card");
+    if use_ricing {
+        bat_card.add_css_class("ricing-card");
+    }
+    let bat_title = Label::new(Some("Pil & Güç"));
+    bat_title.set_xalign(0.0);
+    bat_title.add_css_class("pure-card-title");
+    let bat_val = Label::new(Some(&format_bat_text()));
+    bat_val.set_xalign(0.0);
+    bat_val.set_wrap(true);
+    bat_val.add_css_class("pure-card-sub");
+    if use_ricing {
+        bat_val.add_css_class("ricing-status-info");
+    }
+    bat_card.append(&bat_title);
+    bat_card.append(&bat_val);
+    sys_page.append(&bat_card);
+
+    let therm_card = GtkBox::new(Orientation::Vertical, 4);
+    therm_card.add_css_class("pure-card");
+    if use_ricing {
+        therm_card.add_css_class("ricing-card");
+    }
+    let therm_title = Label::new(Some("Termal Sensörler"));
+    therm_title.set_xalign(0.0);
+    therm_title.add_css_class("pure-card-title");
+    let therm_val = Label::new(Some(&pardus_pure_core::system::read_thermal_summary()));
+    therm_val.set_xalign(0.0);
+    therm_val.set_wrap(true);
+    therm_val.add_css_class("pure-card-sub");
+    if use_ricing {
+        therm_val.add_css_class("ricing-status-info");
+    }
+    therm_card.append(&therm_title);
+    therm_card.append(&therm_val);
+    sys_page.append(&therm_card);
+
+    {
+        let bat_lbl = bat_val.clone();
+        let therm_lbl = therm_val.clone();
+        gtk4::glib::timeout_add_seconds_local(5, move || {
+            bat_lbl.set_text(&format_bat_text());
+            therm_lbl.set_text(&pardus_pure_core::system::read_thermal_summary());
+            gtk4::glib::ControlFlow::Continue
+        });
+    }
     let sys_scroll = ScrolledWindow::new();
     sys_scroll.set_child(Some(&sys_page));
     stack.add_named(&sys_scroll, Some("sistem"));

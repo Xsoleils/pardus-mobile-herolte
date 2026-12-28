@@ -1007,6 +1007,180 @@ pub fn read_audio_summary() -> (String, Option<u8>, bool) {
     (label, vol_pct, muted)
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatteryTelemetry {
+    pub has_battery: bool,
+    pub capacity_pct: Option<u8>,
+    pub status: Option<String>,
+    pub voltage_v: Option<f32>,
+    pub external_power_online: Option<bool>,
+}
+
+/// Discovers real power_supply battery and AC/USB online state from sysfs.
+/// Never fabricates a percentage when no battery node is present (e.g. QEMU).
+pub fn read_battery_telemetry_from(power_supply_dir: &Path) -> BatteryTelemetry {
+    let mut out = BatteryTelemetry {
+        has_battery: false,
+        capacity_pct: None,
+        status: None,
+        voltage_v: None,
+        external_power_online: None,
+    };
+    let Ok(entries) = fs::read_dir(power_supply_dir) else {
+        return out;
+    };
+    let mut paths: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        let ptype = fs::read_to_string(p.join("type"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if ptype == "battery" && !out.has_battery {
+            out.has_battery = true;
+            out.capacity_pct = fs::read_to_string(p.join("capacity"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u8>().ok())
+                .map(|v| v.min(100));
+            out.status = fs::read_to_string(p.join("status"))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            out.voltage_v = fs::read_to_string(p.join("voltage_now"))
+                .ok()
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .map(|uv| uv / 1_000_000.0);
+        } else if matches!(ptype.as_str(), "mains" | "usb" | "usb_pd" | "usb_cdp") {
+            if let Ok(online) = fs::read_to_string(p.join("online")) {
+                let is_on = online.trim() == "1";
+                out.external_power_online =
+                    Some(out.external_power_online.unwrap_or(false) || is_on);
+            }
+        }
+    }
+    out
+}
+
+pub fn read_battery_telemetry() -> BatteryTelemetry {
+    read_battery_telemetry_from(Path::new("/sys/class/power_supply"))
+}
+
+/// Discovers real thermal zones from sysfs (millidegree Celsius -> °C) without guessing missing sensors.
+pub fn read_thermal_summary_from(thermal_dir: &Path) -> String {
+    let Ok(entries) = fs::read_dir(thermal_dir) else {
+        return "Termal sensör algılanmadı".to_string();
+    };
+    let mut zones: Vec<(String, f32)> = Vec::new();
+    let mut paths: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("thermal_zone") {
+            continue;
+        }
+        let ztype = fs::read_to_string(p.join("type"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let Ok(raw_temp) = fs::read_to_string(p.join("temp")) else {
+            continue;
+        };
+        let Ok(milli_c) = raw_temp.trim().parse::<f32>() else {
+            continue;
+        };
+        let label = if ztype.is_empty() {
+            name.to_string()
+        } else {
+            ztype
+        };
+        zones.push((label, milli_c / 1000.0));
+    }
+    if zones.is_empty() {
+        return "Termal sensör algılanmadı".to_string();
+    }
+    zones
+        .into_iter()
+        .take(3)
+        .map(|(k, v)| format!("{k}: {v:.1}°C"))
+        .collect::<Vec<_>>()
+        .join(" • ")
+}
+
+pub fn read_thermal_summary() -> String {
+    read_thermal_summary_from(Path::new("/sys/class/thermal"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioSinkInfo {
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// Parses `pactl list sinks short` output, filtering out dummy null-sink SCO placeholders.
+pub fn parse_audio_sinks_output(raw: &str, default_sink: &str) -> Vec<AudioSinkInfo> {
+    let mut sinks = Vec::new();
+    for line in raw.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let name = parts[1];
+        let driver = parts[2];
+        if driver == "module-null-sink.c" || name == "sink.fake.sco" {
+            continue;
+        }
+        sinks.push(AudioSinkInfo {
+            name: name.to_string(),
+            is_default: name == default_sink,
+        });
+    }
+    sinks
+}
+
+/// Lists real PulseAudio/PipeWire audio output sinks (empty when unavailable).
+pub fn list_audio_sinks() -> Vec<AudioSinkInfo> {
+    let default_sink = Command::new("pactl")
+        .args(["get-default-sink"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let Ok(out) = Command::new("pactl")
+        .args(["list", "sinks", "short"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_audio_sinks_output(&String::from_utf8_lossy(&out.stdout), &default_sink)
+}
+
+/// Sets default audio sink via `pactl set-default-sink` and verifies by re-reading `get-default-sink`.
+pub fn set_default_audio_sink(sink_name: &str) -> Result<String, String> {
+    let status = Command::new("pactl")
+        .args(["set-default-sink", sink_name])
+        .status()
+        .map_err(|e| format!("pactl çalıştırılamadı: {e}"))?;
+    if !status.success() {
+        return Err(format!("set-default-sink hata kodu: {status}"));
+    }
+    let verify = Command::new("pactl")
+        .args(["get-default-sink"])
+        .output()
+        .map_err(|e| format!("get-default-sink doğrulanamadı: {e}"))?;
+    let actual = String::from_utf8_lossy(&verify.stdout).trim().to_string();
+    if actual == sink_name {
+        Ok(actual)
+    } else {
+        Err(format!("Beklenen `{sink_name}`, okunan `{actual}`"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1128,6 +1302,48 @@ mod tests {
             "Wayland / DRM (1440x2560)"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn battery_and_thermal_report_absent_honestly_and_parse_real_sysfs() {
+        let dir = std::env::temp_dir().join("pardus_pure_bat_therm");
+        let _ = fs::remove_dir_all(&dir);
+        let ps = dir.join("power_supply");
+        let th = dir.join("thermal");
+        let empty_bat = read_battery_telemetry_from(&ps);
+        assert!(!empty_bat.has_battery);
+        assert_eq!(empty_bat.capacity_pct, None);
+        assert_eq!(read_thermal_summary_from(&th), "Termal sensör algılanmadı");
+
+        fs::create_dir_all(ps.join("battery")).unwrap();
+        fs::create_dir_all(ps.join("ac")).unwrap();
+        fs::write(ps.join("battery/type"), "Battery\n").unwrap();
+        fs::write(ps.join("battery/capacity"), "84\n").unwrap();
+        fs::write(ps.join("battery/status"), "Discharging\n").unwrap();
+        fs::write(ps.join("battery/voltage_now"), "4120000\n").unwrap();
+        fs::write(ps.join("ac/type"), "Mains\n").unwrap();
+        fs::write(ps.join("ac/online"), "0\n").unwrap();
+        let bat = read_battery_telemetry_from(&ps);
+        assert!(bat.has_battery);
+        assert_eq!(bat.capacity_pct, Some(84));
+        assert_eq!(bat.status.as_deref(), Some("Discharging"));
+        assert!((bat.voltage_v.unwrap() - 4.12).abs() < 0.01);
+        assert_eq!(bat.external_power_online, Some(false));
+
+        fs::create_dir_all(th.join("thermal_zone0")).unwrap();
+        fs::write(th.join("thermal_zone0/type"), "exynos-therm\n").unwrap();
+        fs::write(th.join("thermal_zone0/temp"), "38400\n").unwrap();
+        assert_eq!(read_thermal_summary_from(&th), "exynos-therm: 38.4°C");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audio_sink_parser_filters_fake_null_sinks() {
+        let raw = "0\tsink.primary-out\tmodule-droid-card.c\ts16le 2ch 48000Hz\tIDLE\n1\tsink.fake.sco\tmodule-null-sink.c\ts16le 1ch 8000Hz\tIDLE\n";
+        let sinks = parse_audio_sinks_output(raw, "sink.primary-out");
+        assert_eq!(sinks.len(), 1);
+        assert_eq!(sinks[0].name, "sink.primary-out");
+        assert!(sinks[0].is_default);
     }
 
     #[test]
