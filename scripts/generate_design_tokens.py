@@ -192,6 +192,33 @@ def render_gtk3_css(tokens: dict[str, Any]) -> str:
     c = tokens["colors"]
     m = tokens["metrics"]
     return _shared_css_rules(tokens) + f"""/* GTK3-specific ricing rules (pardus-pure-shell) */
+.home-wallpaper {{
+    background-color: {c["bg_sunken"]};
+}}
+.home-clock-hour {{
+    color: {c["text_primary"]};
+    font-size: 46px;
+    font-weight: 700;
+    text-shadow: none;
+}}
+.home-clock-min {{
+    color: {c["accent_decorative"]};
+    font-size: 46px;
+    font-weight: 700;
+    text-shadow: none;
+}}
+.home-date-sub {{
+    color: {c["text_secondary"]};
+    font-size: {tokens["typography"]["body_px"]}px;
+    font-weight: 500;
+    text-shadow: none;
+}}
+.icon-label {{
+    color: {c["text_primary"]};
+    font-size: {tokens["typography"]["caption_px"]}px;
+    font-weight: 500;
+    text-shadow: none;
+}}
 .ricing-dock {{
     background-color: {c["bg_sunken"]};
     border: 1px solid {c["border_subtle"]};
@@ -202,13 +229,177 @@ def render_gtk3_css(tokens: dict[str, Any]) -> str:
     background-image: none;
     background-color: {c["bg_elevated"]};
     border: 1px solid {c["border_subtle"]};
-    border-radius: {m["radius_pill_px"]}px;
+    border-radius: {m["radius_control_px"]}px;
     min-height: {m["min_touch_target_px"]}px;
     padding: 6px 16px;
+}}
+.home-search-placeholder {{
+    color: {c["text_secondary"]};
 }}
 .ricing-search-pill:active {{
     border-color: {c["accent_decorative"]};
     background-color: {c["bg_sunken"]};
+}}
+/* Full-shell Matte Slate & Rose overrides (lock, drawer, shade, recents, nav) */
+.squircle-tile:active {{
+    background-color: rgba(192, 108, 122, 0.22);
+}}
+.gesture-pill-active {{
+    background-color: {c["accent_decorative"]};
+}}
+.clock-hour {{
+    color: {c["text_primary"]};
+}}
+.clock-min {{
+    color: {c["accent_decorative"]};
+}}
+.date-sub {{
+    color: {c["text_secondary"]};
+}}
+.lock-bg {{
+    background-color: {c["bg_sunken"]};
+}}
+.lock-hint {{
+    color: {c["text_secondary"]};
+    text-shadow: none;
+}}
+.lock-pill {{
+    background-color: {c["accent_decorative"]};
+}}
+.lock-auth-card {{
+    background-color: {c["bg_elevated"]};
+    border: 1px solid {c["border_subtle"]};
+    border-radius: {m["radius_card_px"]}px;
+}}
+.lock-auth-title {{
+    color: {c["text_primary"]};
+}}
+.lock-auth-user {{
+    color: {c["accent_decorative"]};
+}}
+.lock-auth-entry {{
+    background-color: {c["bg_sunken"]};
+    border: 1px solid {c["border_subtle"]};
+    border-radius: {m["radius_control_px"]}px;
+    color: {c["text_primary"]};
+    caret-color: {c["accent_decorative"]};
+    min-height: {m["min_touch_target_px"]}px;
+}}
+.lock-auth-entry:focus {{
+    border-color: {c["accent_decorative"]};
+}}
+.lock-auth-status {{
+    color: {c["text_secondary"]};
+}}
+.lock-auth-error {{
+    color: {c["status_danger"]};
+}}
+.lock-btn-primary {{
+    background-color: {c["accent_primary"]};
+    color: {c["text_on_accent"]};
+    border: 1px solid {c["accent_decorative"]};
+    border-radius: {m["radius_control_px"]}px;
+    min-height: {m["min_touch_target_px"]}px;
+}}
+.lock-btn-primary:active {{
+    background-color: {c["accent_active"]};
+}}
+.lock-btn-secondary {{
+    background-color: {c["bg_sunken"]};
+    color: {c["text_primary"]};
+    border: 1px solid {c["border_subtle"]};
+    border-radius: {m["radius_control_px"]}px;
+    min-height: {m["min_touch_target_px"]}px;
+}}
+.drawer-bg {{
+    background-color: rgba(35, 39, 49, 0.97);
+}}
+.recents-bg {{
+    background-color: rgba(35, 39, 49, 0.96);
+}}
+.shade-scrim {{
+    background-color: rgba(25, 28, 36, 0.72);
+}}
+.shade-panel {{
+    background-color: {c["bg_base"]};
+    border-bottom: 1px solid {c["border_subtle"]};
+    border-radius: 0px 0px 14px 14px;
+}}
+.shade-hdr-time {{
+    color: {c["text_primary"]};
+}}
+.shade-hdr-date, .shade-notif-text, .recent-sub {{
+    color: {c["text_secondary"]};
+}}
+.shade-bat-pill, .shade-notif-card {{
+    background-color: {c["bg_elevated"]};
+    border: 1px solid {c["border_subtle"]};
+    border-radius: {m["radius_card_px"]}px;
+}}
+.qs-circle {{
+    background-color: {c["bg_elevated"]};
+    color: {c["text_primary"]};
+    border: 1px solid {c["border_subtle"]};
+}}
+.qs-circle-active {{
+    background-color: {c["accent_primary"]};
+    color: {c["text_on_accent"]};
+    border-color: {c["accent_decorative"]};
+}}
+.brightness-scale trough {{
+    background-color: {c["bg_sunken"]};
+}}
+.brightness-scale highlight {{
+    background-color: {c["accent_decorative"]};
+}}
+.brightness-scale slider {{
+    background-color: {c["accent_primary"]};
+    border: 2px solid {c["text_primary"]};
+}}
+.quick-strip {{
+    background-color: {c["bg_sunken"]};
+    border: 1px solid {c["border_subtle"]};
+    border-radius: {m["radius_card_px"]}px;
+}}
+.quick-tile {{
+    background-color: {c["bg_elevated"]};
+    color: {c["text_primary"]};
+    border: 1px solid {c["border_subtle"]};
+    border-radius: {m["radius_control_px"]}px;
+    min-height: {m["min_touch_target_px"]}px;
+}}
+.quick-tile-active {{
+    background-color: {c["accent_primary"]};
+    color: {c["text_on_accent"]};
+    border-color: {c["accent_decorative"]};
+}}
+.recent-card {{
+    background-color: {c["bg_elevated"]};
+    border: 1px solid {c["border_subtle"]};
+    border-radius: {m["radius_card_px"]}px;
+}}
+.recent-card-active {{
+    border-color: {c["accent_decorative"]};
+}}
+.recent-pill-active {{
+    background-color: {c["accent_primary"]};
+    color: {c["text_on_accent"]};
+    border: 1px solid {c["accent_decorative"]};
+}}
+.gold-pill {{
+    background-color: {c["accent_primary"]};
+    color: {c["text_on_accent"]};
+    border: 1px solid {c["accent_decorative"]};
+    border-radius: {m["radius_control_px"]}px;
+    min-height: {m["min_touch_target_px"]}px;
+}}
+.close-pill {{
+    background-color: {c["bg_sunken"]};
+    color: {c["status_danger"]};
+    border: 1px solid {c["status_danger"]};
+    border-radius: {m["radius_control_px"]}px;
+    min-height: {m["min_touch_target_px"]}px;
+    min-width: {m["min_touch_target_px"]}px;
 }}
 """
 

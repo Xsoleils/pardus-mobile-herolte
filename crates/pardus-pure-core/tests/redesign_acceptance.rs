@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use pardus_pure_core::apps::{ALL_APPS, DOCK_APPS, GRID_APPS};
 use pardus_pure_core::icons::{app_icon_svg, has_dedicated_icon, lock_emblem_svg, wallpaper_svg};
-use pardus_pure_core::theme::{OBSIDIAN_BG, PARDUS_GOLD, SHELL_CSS};
+use pardus_pure_core::theme::{MATTE_TERRACOTTA, OBSIDIAN_BG, PARDUS_GOLD, SHELL_CSS};
 
 fn shell_src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -320,8 +320,8 @@ fn r1_step2_uniform_colorful_svg_icons_and_wayland_ids() {
         "lock_emblem_svg must not reference symbolic icons"
     );
     assert!(
-        lock_svg.contains(PARDUS_GOLD),
-        "lock_emblem_svg should include brand color {PARDUS_GOLD}"
+        lock_svg.contains(MATTE_TERRACOTTA) || lock_svg.contains(PARDUS_GOLD),
+        "lock_emblem_svg should include brand accent {MATTE_TERRACOTTA} or {PARDUS_GOLD}"
     );
 
     let wp_svg = wallpaper_svg();
@@ -334,8 +334,8 @@ fn r1_step2_uniform_colorful_svg_icons_and_wayland_ids() {
         "wallpaper_svg must use viewBox=\"0 0 480 853\""
     );
     assert!(
-        wp_svg.contains(PARDUS_GOLD),
-        "wallpaper_svg must include brand color {PARDUS_GOLD}"
+        wp_svg.contains(MATTE_TERRACOTTA) || wp_svg.contains(PARDUS_GOLD),
+        "wallpaper_svg must include brand accent {MATTE_TERRACOTTA} or {PARDUS_GOLD}"
     );
     assert!(
         !wp_svg.to_ascii_lowercase().contains("-symbolic"),

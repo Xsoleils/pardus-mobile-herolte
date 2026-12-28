@@ -18,7 +18,7 @@ use pardus_pure_core::system::set_osk_visible_async as set_osk_visible;
 use crate::{init_layer, logical_display_size, render_svg_markup, render_svg_rect, ShellState};
 
 const CHEVRON_UP_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-  <polyline points="6,15 12,9 18,15" fill="none" stroke="#F5A623" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <polyline points="6,15 12,9 18,15" fill="none" stroke="#C06C7A" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>"##;
 
 pub struct LockUi {
@@ -199,13 +199,11 @@ pub fn build_lock(state: &Rc<RefCell<ShellState>>) -> LockUi {
     root_eb.add(&fixed);
     stack.add_named(&root_eb, "clock");
 
-    // Page 2: PAM password prompt
+    // Page 2: PAM password prompt (pinned in upper screen so OSK never covers buttons)
     let auth_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    auth_page.set_margin_top(44);
     auth_page.set_margin_start(24);
     auth_page.set_margin_end(24);
-
-    let auth_sp_top = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    auth_sp_top.set_vexpand(true);
 
     let auth_card = gtk::Box::new(gtk::Orientation::Vertical, 14);
     auth_card.style_context().add_class("lock-auth-card");
@@ -259,7 +257,6 @@ pub fn build_lock(state: &Rc<RefCell<ShellState>>) -> LockUi {
     let auth_sp_bottom = gtk::Box::new(gtk::Orientation::Vertical, 0);
     auth_sp_bottom.set_vexpand(true);
 
-    auth_page.pack_start(&auth_sp_top, true, true, 0);
     auth_page.pack_start(&auth_card, false, false, 0);
     auth_page.pack_start(&auth_sp_bottom, true, true, 0);
     stack.add_named(&auth_page, "auth");
@@ -297,6 +294,12 @@ pub fn build_lock(state: &Rc<RefCell<ShellState>>) -> LockUi {
             }
 
             let mut secret = SecretBuffer::from_string(entry_c.text().to_string());
+            let entered_len = secret.len();
+            eprintln!(
+                "[lock] submit_invoked user_resolved={} entered_len={}",
+                current_username().is_some(),
+                entered_len
+            );
             entry_c.set_text("");
 
             let Some(username) = current_username() else {
@@ -364,9 +367,11 @@ pub fn build_lock(state: &Rc<RefCell<ShellState>>) -> LockUi {
                         return glib::ControlFlow::Break;
                     }
 
+                    eprintln!("[lock] pam_outcome={outcome:?}");
                     let decision = ctrl_p.borrow_mut().apply_outcome(outcome, Instant::now());
                     match decision {
                         UnlockDecision::Unlocked => {
+                            eprintln!("[lock] decision=Unlocked hiding_lock_win");
                             entry_p.set_text("");
                             set_status_message(&lbl_p, "Devam etmek için parolanızı girin", false);
                             set_osk_visible(false);
@@ -432,6 +437,10 @@ pub fn build_lock(state: &Rc<RefCell<ShellState>>) -> LockUi {
         let submit = Rc::clone(&submit_auth);
         entry.connect_activate(move |_| submit());
     }
+    entry.connect_focus_in_event(|_, _| {
+        set_osk_visible(true);
+        glib::Propagation::Proceed
+    });
     {
         let st_c = stack.clone();
         let entry_c = entry.clone();

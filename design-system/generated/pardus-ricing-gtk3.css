@@ -67,6 +67,33 @@
 .ricing-status-warn { color: #E0B87A; }
 .ricing-status-danger { color: #F28B82; }
 /* GTK3-specific ricing rules (pardus-pure-shell) */
+.home-wallpaper {
+    background-color: #232731;
+}
+.home-clock-hour {
+    color: #E5E9F0;
+    font-size: 46px;
+    font-weight: 700;
+    text-shadow: none;
+}
+.home-clock-min {
+    color: #C06C7A;
+    font-size: 46px;
+    font-weight: 700;
+    text-shadow: none;
+}
+.home-date-sub {
+    color: #A3ACBE;
+    font-size: 15px;
+    font-weight: 500;
+    text-shadow: none;
+}
+.icon-label {
+    color: #E5E9F0;
+    font-size: 12px;
+    font-weight: 500;
+    text-shadow: none;
+}
 .ricing-dock {
     background-color: #232731;
     border: 1px solid #3E4556;
@@ -77,11 +104,175 @@
     background-image: none;
     background-color: #323846;
     border: 1px solid #3E4556;
-    border-radius: 999px;
+    border-radius: 6px;
     min-height: 48px;
     padding: 6px 16px;
+}
+.home-search-placeholder {
+    color: #A3ACBE;
 }
 .ricing-search-pill:active {
     border-color: #C06C7A;
     background-color: #232731;
+}
+/* Full-shell Matte Slate & Rose overrides (lock, drawer, shade, recents, nav) */
+.squircle-tile:active {
+    background-color: rgba(192, 108, 122, 0.22);
+}
+.gesture-pill-active {
+    background-color: #C06C7A;
+}
+.clock-hour {
+    color: #E5E9F0;
+}
+.clock-min {
+    color: #C06C7A;
+}
+.date-sub {
+    color: #A3ACBE;
+}
+.lock-bg {
+    background-color: #232731;
+}
+.lock-hint {
+    color: #A3ACBE;
+    text-shadow: none;
+}
+.lock-pill {
+    background-color: #C06C7A;
+}
+.lock-auth-card {
+    background-color: #323846;
+    border: 1px solid #3E4556;
+    border-radius: 8px;
+}
+.lock-auth-title {
+    color: #E5E9F0;
+}
+.lock-auth-user {
+    color: #C06C7A;
+}
+.lock-auth-entry {
+    background-color: #232731;
+    border: 1px solid #3E4556;
+    border-radius: 6px;
+    color: #E5E9F0;
+    caret-color: #C06C7A;
+    min-height: 48px;
+}
+.lock-auth-entry:focus {
+    border-color: #C06C7A;
+}
+.lock-auth-status {
+    color: #A3ACBE;
+}
+.lock-auth-error {
+    color: #F28B82;
+}
+.lock-btn-primary {
+    background-color: #754F56;
+    color: #FFFFFF;
+    border: 1px solid #C06C7A;
+    border-radius: 6px;
+    min-height: 48px;
+}
+.lock-btn-primary:active {
+    background-color: #9C505D;
+}
+.lock-btn-secondary {
+    background-color: #232731;
+    color: #E5E9F0;
+    border: 1px solid #3E4556;
+    border-radius: 6px;
+    min-height: 48px;
+}
+.drawer-bg {
+    background-color: rgba(35, 39, 49, 0.97);
+}
+.recents-bg {
+    background-color: rgba(35, 39, 49, 0.96);
+}
+.shade-scrim {
+    background-color: rgba(25, 28, 36, 0.72);
+}
+.shade-panel {
+    background-color: #2B303B;
+    border-bottom: 1px solid #3E4556;
+    border-radius: 0px 0px 14px 14px;
+}
+.shade-hdr-time {
+    color: #E5E9F0;
+}
+.shade-hdr-date, .shade-notif-text, .recent-sub {
+    color: #A3ACBE;
+}
+.shade-bat-pill, .shade-notif-card {
+    background-color: #323846;
+    border: 1px solid #3E4556;
+    border-radius: 8px;
+}
+.qs-circle {
+    background-color: #323846;
+    color: #E5E9F0;
+    border: 1px solid #3E4556;
+}
+.qs-circle-active {
+    background-color: #754F56;
+    color: #FFFFFF;
+    border-color: #C06C7A;
+}
+.brightness-scale trough {
+    background-color: #232731;
+}
+.brightness-scale highlight {
+    background-color: #C06C7A;
+}
+.brightness-scale slider {
+    background-color: #754F56;
+    border: 2px solid #E5E9F0;
+}
+.quick-strip {
+    background-color: #232731;
+    border: 1px solid #3E4556;
+    border-radius: 8px;
+}
+.quick-tile {
+    background-color: #323846;
+    color: #E5E9F0;
+    border: 1px solid #3E4556;
+    border-radius: 6px;
+    min-height: 48px;
+}
+.quick-tile-active {
+    background-color: #754F56;
+    color: #FFFFFF;
+    border-color: #C06C7A;
+}
+.recent-card {
+    background-color: #323846;
+    border: 1px solid #3E4556;
+    border-radius: 8px;
+}
+.recent-card-active {
+    border-color: #C06C7A;
+}
+.recent-pill-active {
+    background-color: #754F56;
+    color: #FFFFFF;
+    border: 1px solid #C06C7A;
+}
+.gold-pill {
+    background-color: #754F56;
+    color: #FFFFFF;
+    border: 1px solid #C06C7A;
+    border-radius: 6px;
+    min-height: 48px;
+}
+.close-pill {
+    background-color: #232731;
+    color: #F28B82;
+    border: 1px solid #F28B82;
+    border-radius: 6px;
+    min-height: 48px;
+    min-width: 48px;
 }

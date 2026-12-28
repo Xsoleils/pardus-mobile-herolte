@@ -60,6 +60,18 @@ class DesignTokensTests(unittest.TestCase):
             gtk4_path.write_text("/* stale */\n", encoding="utf-8")
             self.assertEqual(gdt.run(root, check_only=True), 1)
 
+    def test_shell_sources_have_no_leftover_gold_or_obsidian_hex(self) -> None:
+        shell_src = REPO_ROOT / "crates" / "pardus-pure-shell" / "src"
+        for rs_file in sorted(shell_src.glob("*.rs")):
+            for lineno, line in enumerate(rs_file.read_text(encoding="utf-8").splitlines(), 1):
+                code = line.split("//", 1)[0]
+                for legacy in ("#F5A623", "#0B0D12", "#151922"):
+                    self.assertNotIn(
+                        legacy,
+                        code,
+                        f"Legacy color {legacy} found in {rs_file.name}:{lineno}",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

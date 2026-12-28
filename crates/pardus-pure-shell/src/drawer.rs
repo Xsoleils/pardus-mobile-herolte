@@ -13,8 +13,8 @@ use crate::home::make_app_tile;
 use crate::{init_layer, logical_display_size, make_rgba_window, render_svg_markup, ShellState};
 
 const SEARCH_VECTOR_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-  <circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="#F5A623" stroke-width="2.4"/>
-  <line x1="15.5" y1="15.5" x2="20.5" y2="20.5" stroke="#F4F6FA" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="#C06C7A" stroke-width="2.4"/>
+  <line x1="15.5" y1="15.5" x2="20.5" y2="20.5" stroke="#E5E9F0" stroke-width="2.4" stroke-linecap="round"/>
 </svg>"##;
 
 fn tr_lower(s: &str) -> String {
