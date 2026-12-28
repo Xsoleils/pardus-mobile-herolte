@@ -23,7 +23,7 @@ use pardus_pure_core::system::{
     ensure_osk_running_async, read_local_clock_status, request_radio_health_async,
     set_osk_visible_async as set_osk_visible, BusServiceAvailability,
 };
-use pardus_pure_core::theme::SHELL_CSS;
+use pardus_pure_core::theme::{RICING_GTK3_CSS, SHELL_CSS};
 use pardus_pure_core::toplevel::{
     HomeLayerPolicy, HomeLayerTarget, ToplevelCmd, ToplevelController,
 };
@@ -155,8 +155,9 @@ fn main() {
     gtk::init().expect("GTK3 initialization failed");
 
     let provider = gtk::CssProvider::new();
+    let combined_css = format!("{SHELL_CSS}\n{RICING_GTK3_CSS}");
     provider
-        .load_from_data(SHELL_CSS.as_bytes())
+        .load_from_data(combined_css.as_bytes())
         .expect("Failed to load Pardus Pure CSS");
     if let Some(screen) = gdk::Screen::default() {
         gtk::StyleContext::add_provider_for_screen(

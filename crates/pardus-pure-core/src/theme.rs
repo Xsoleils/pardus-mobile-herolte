@@ -9,59 +9,16 @@ pub const TEXT_PRIMARY: &str = "#F4F6FA";
 pub const TEXT_SECONDARY: &str = "#9BA4B5";
 pub const DANGER_RED: &str = "#E5484D";
 
-// Isolated Linux Ricing Prototype Tokens (Matte Slate & Rose/Terracotta, zero glossy gradients).
-pub const SLATE_BG: &str = "#2B303B";
-pub const SLATE_ELEVATED: &str = "#323846";
-pub const SLATE_SUNKEN: &str = "#232731";
-pub const SLATE_BORDER: &str = "#3E4556";
-pub const MUTED_ROSE: &str = "#8C646B";
-pub const MATTE_TERRACOTTA: &str = "#C06C7A";
-pub const PASTEL_SAGE: &str = "#9DC08B";
-pub const PASTEL_BLUE: &str = "#8EA8C3";
-pub const PASTEL_SAND: &str = "#E0B87A";
-pub const SLATE_TEXT_PRIMARY: &str = "#E5E9F0";
-pub const SLATE_TEXT_SECONDARY: &str = "#A3ACBE";
+// Re-export Single-Source-of-Truth Linux Ricing tokens generated from design-system/design-tokens.json.
+pub use crate::generated_tokens::{
+    ACCENT_ACTIVE, ACCENT_PRIMARY, MATTE_TERRACOTTA, MIN_TOUCH_TARGET_PX, MUTED_ROSE, PASTEL_BLUE,
+    PASTEL_SAGE, PASTEL_SAND, RADIUS_CARD_PX, RADIUS_CONTROL_PX, RICING_GTK3_CSS, RICING_GTK4_CSS,
+    SLATE_BG, SLATE_BORDER, SLATE_ELEVATED, SLATE_SUNKEN, SLATE_TEXT_PRIMARY, SLATE_TEXT_SECONDARY,
+    STATUS_DANGER, TEXT_ON_ACCENT,
+};
 
-/// Isolated Matte Slate & Rose prototype stylesheet (additive; does not rewrite shell modules).
-pub const RICING_PROTOTYPE_CSS: &str = r#"
-.ricing-surface {
-    background-color: #2B303B;
-    color: #E5E9F0;
-    font-family: "Cantarell", "Inter", "Noto Sans", sans-serif;
-}
-.ricing-card {
-    background-color: #323846;
-    border: 1px solid #3E4556;
-    border-radius: 6px;
-    padding: 12px 16px;
-}
-.ricing-panel {
-    background-color: #232731;
-    border: 1px solid #3E4556;
-    border-radius: 6px;
-}
-.ricing-accent {
-    background-color: #8C646B;
-    color: #E5E9F0;
-    border-radius: 6px;
-    min-height: 48px;
-    min-width: 48px;
-}
-.ricing-accent:active,
-.ricing-accent.active {
-    background-color: #C06C7A;
-    color: #E5E9F0;
-}
-.ricing-surface switch:checked {
-    background-color: #8C646B;
-}
-.ricing-surface scale trough highlight {
-    background-color: #C06C7A;
-}
-.ricing-status-ok { color: #9DC08B; }
-.ricing-status-info { color: #8EA8C3; }
-.ricing-status-warn { color: #E0B87A; }
-"#;
+/// Backwards-compatible alias for GTK4 ricing CSS generated from design-tokens.json.
+pub const RICING_PROTOTYPE_CSS: &str = RICING_GTK4_CSS;
 
 pub const SHELL_CSS: &str = r#"
 window {

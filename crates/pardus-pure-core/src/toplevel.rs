@@ -359,15 +359,15 @@ impl HomeLayerPolicy {
     /// Returns `Some(target)` ONLY when a layer transition is needed.
     pub fn reconcile(&mut self, windows: &[ToplevelInfo]) -> Option<HomeLayerTarget> {
         // Evict any suppressed ID that has now been minimized or closed by the compositor.
-        self.suppress_until_minimized.retain(|id| {
-            windows
-                .iter()
-                .any(|w| w.id == *id && !w.minimized && w.activated)
-        });
+        // Note: do not require `w.activated` here, because compositors like `phoc 0.28.0`
+        // may map new toplevels with `activated: false, minimized: false` while a layer-shell
+        // surface is on `Layer::Top`, or leave `activated: false` when ignoring `set_minimized`.
+        self.suppress_until_minimized
+            .retain(|id| windows.iter().any(|w| w.id == *id && !w.minimized));
 
         let has_foreground_app = windows
             .iter()
-            .any(|w| !w.minimized && w.activated && !self.suppress_until_minimized.contains(&w.id));
+            .any(|w| !w.minimized && !self.suppress_until_minimized.contains(&w.id));
 
         let desired = if has_foreground_app {
             HomeLayerTarget::Bottom
@@ -483,5 +483,16 @@ mod tests {
         // If launch fails and no active non-minimized window exists, reconcile recovers Home to Top.
         assert_eq!(policy.reconcile(&[]), Some(HomeLayerTarget::Top));
         assert_eq!(policy.current(), Some(HomeLayerTarget::Top));
+    }
+
+    #[test]
+    fn phoc_mapped_unactivated_app_lowers_home_to_bottom() {
+        let mut policy = HomeLayerPolicy::new();
+        assert_eq!(policy.reconcile(&[]), Some(HomeLayerTarget::Top));
+
+        // Observed on live S7 phoc 0.28.0: newly mapped window has activated=false, minimized=false.
+        let mapped = vec![win(1, false, false)];
+        assert_eq!(policy.reconcile(&mapped), Some(HomeLayerTarget::Bottom));
+        assert_eq!(policy.current(), Some(HomeLayerTarget::Bottom));
     }
 }

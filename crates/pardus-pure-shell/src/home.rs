@@ -200,6 +200,7 @@ pub fn build_home(
     let dock = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     dock.set_homogeneous(true);
     dock.style_context().add_class("pure-dock");
+    dock.style_context().add_class("ricing-dock");
     for &app in DOCK_APPS {
         let btn = make_app_tile(app, 54, false, &home_win, Some(Rc::clone(&on_focus)));
         dock.pack_start(&btn, true, true, 0);
@@ -207,6 +208,7 @@ pub fn build_home(
 
     let search_pill = gtk::Button::new();
     search_pill.style_context().add_class("home-search-pill");
+    search_pill.style_context().add_class("ricing-search-pill");
     let sp_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     sp_row.set_valign(gtk::Align::Center);
     let sp_ic = render_svg_markup(HOME_SEARCH_SVG, 20, 3);

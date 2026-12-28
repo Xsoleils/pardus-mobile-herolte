@@ -12,7 +12,7 @@ use pardus_pure_core::system::{
     set_brightness_percent, shutdown_system_bus, toggle_bluetooth_async, toggle_wifi_async,
     RadioHealth,
 };
-use pardus_pure_core::theme::{APP_GTK4_CSS, RICING_PROTOTYPE_CSS};
+use pardus_pure_core::theme::{APP_GTK4_CSS, RICING_GTK4_CSS};
 use std::cell::{Cell, RefCell};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -235,11 +235,11 @@ fn make_info_card(
 
 fn build_ui(app: &Application) {
     let provider = CssProvider::new();
-    let use_ricing = std::env::var("PARDUS_PURE_THEME")
-        .map(|v| v.eq_ignore_ascii_case("ricing"))
+    let use_ricing = !std::env::var("PARDUS_PURE_THEME")
+        .map(|v| v.eq_ignore_ascii_case("classic"))
         .unwrap_or(false);
     if use_ricing {
-        provider.load_from_data(&format!("{APP_GTK4_CSS}\n{RICING_PROTOTYPE_CSS}"));
+        provider.load_from_data(&format!("{APP_GTK4_CSS}\n{RICING_GTK4_CSS}"));
     } else {
         provider.load_from_data(APP_GTK4_CSS);
     }
@@ -381,6 +381,9 @@ fn build_ui(app: &Application) {
     backend_col.append(&updated_val);
 
     let refresh_btn = Button::with_label("Yenile");
+    if use_ricing {
+        refresh_btn.add_css_class("ricing-accent");
+    }
     refresh_btn.set_valign(Align::Center);
     refresh_btn.set_size_request(72, 48);
     refresh_btn.connect_clicked(|_| {
