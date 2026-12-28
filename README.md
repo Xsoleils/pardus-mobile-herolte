@@ -2,7 +2,7 @@
 
 # Pardus Mobile (`herolte`) — **Pardus Pure**
 
-**Samsung Galaxy S7 (`SM-G930F` / `herolte`, Exynos 8890) üzerinde çalışan Pardus 23 (`arm64`) + Halium 11 + Rust Wayland Mobil Kabuk ve Doğrulama Çerçevesi**
+**Farklı mobil donanımlara uyarlanabilir modüler Pardus mobil platformu mimarisi — İlk fiziksel referans cihaz: Samsung Galaxy S7 (`SM-G930F` / `herolte`, Exynos 8890) • Sanal doğrulama hedefi: QEMU ARM64 (`debian13-arm64`)**
 
 [![CI](https://github.com/Xsoleils/pardus-mobile-herolte/actions/workflows/ci.yml/badge.svg)](https://github.com/Xsoleils/pardus-mobile-herolte/actions/workflows/ci.yml)
 ![Language](https://img.shields.io/badge/Rust-2021%20(1.100%2B)-F5A623?logo=rust&logoColor=white)
@@ -10,7 +10,7 @@
 ![Display](https://img.shields.io/badge/Wayland-phoc%200.28.0%20%2B%20libhybris-151922)
 ![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)
 
-*Gerçek fiziksel donanım (`samsung/herolte`) üzerinde test edilen prototip (`n=10` soğuk açılış ort. `26.29s`, 27 Aralık drop-in sonrası `n=1` `15.25s`, `41+ saat` kesintisiz çalışma, `56` otomatik test); sanal hedef (`qemu/arm64-virt`) şema, `DRY_RUN=1` ve Debian ARM64 çekirdek/initrd smoke-test doğrulaması içindir.*
+*İlk fiziksel referans cihaz (`samsung/herolte`) üzerinde test edilen prototip (`n=10` soğuk açılış ort. `26.29s`, 27 Aralık drop-in sonrası `n=1` `15.25s`, `41+ saat` kesintisiz çalışma, `130` otomatik Rust testi); sanal hedef (`qemu/arm64-virt`) şema, `DRY_RUN=1` ve Debian 13 ARM64 canlı `phoc` Wayland smoke-test doğrulaması içindir (ikinci fiziksel cihaz kanıtı değildir).*
 
 </div>
 
@@ -18,7 +18,7 @@
 
 ## Proje Kapsamı ve Dürüstlük İlkesi
 
-Bu depo **çoklu fiziksel cihaz desteği iddia etmez**. Fiziksel olarak desteklenen ve canlı telemetrisi doğrulanmış tek hedef **Samsung Galaxy S7 (`SM-G930F` / `herolte`)** prototipidir (`support_tier: physical-prototype`). `devices/qemu/arm64-virt/` profili yalnızca şema ve `DRY_RUN=1` betik doğrulaması için kullanılan deneysel sanal referans hedeftir (`support_tier: virtual-experimental`).
+Bu depo modüler, cihazdan bağımsız çekirdek ve cihaz profili (`devices/<vendor>/<device>/device.yaml` + JSON Schema) mimarisiyle Pardus mobil platformunu hedefler; ancak **çoklu fiziksel cihaz desteği iddia etmez**. Fiziksel olarak desteklenen ve canlı telemetrisi doğrulanmış tek hedef **Samsung Galaxy S7 (`SM-G930F` / `herolte`)** prototipidir (`support_tier: physical-prototype`). `devices/qemu/arm64-virt/` profili yalnızca şema, `DRY_RUN=1` ve Debian 13 ARM64 (`phoc`) sanal doğrulaması için kullanılan deneysel sanal referans hedeftir (`support_tier: virtual-experimental`). Çalışan **Halium 11 / Linux `3.18.140`** altyapısı korunurken, **Exynos 8890 Mainline Linux** çalışmaları ayrı bir araştırma hattı olarak yürütülür.
 
 Tüm alt sistemler belgelerde beş açık sınıfa ayrılır:
 - **Uygulandı ve Test Edildi (`implemented & tested`)**
@@ -81,7 +81,7 @@ Detaylı kanıtlar için [docs/DURUM.md](docs/DURUM.md), cihaz matrisi için [do
 | **Modem / RIL (`ofono 1.24`)** | Kısmen Test Edildi | Binder `/ril_0` (`Powered: true`, `G930FXXS8ETCA`) doğrulandı (`2026-12-22`); fiziksel SIM olmadığı için arama/SMS/mobil veri test edilmedi |
 | **Sensörler & Güç/Uyku** | Kısmen Test Edildi | `K6DS3TR` ivmeölçer, `TMD4904` ışık/yakınlık, DPMS `--off/--on` doğrulandı (`2026-12-22`); pusula, fiziksel eğim/tuş basımı ve `mem` derin uyku test edilmedi |
 | **Açılış/Kapanış Splash & Açılış Süresi** | Kısmen Test Edildi | `pardus-splash` korumalı `fb0` (`0.35s`) ve Wayland doğrulandı; `n = 10` onaylı yeniden başlatma serisi (`boot_trials.csv`, `COMPLETE (n=10)`, `failed_units=0`) iki-modlu davranış gösterdi (`14.762s` vs `27.36–28.13s`, toplam ortalama `26.288s`, medyan `27.474s`, ss `4.056s`) |
-| **QEMU ARM64 Virt (`qemu/arm64-virt`)** | Deneysel / Yalnızca Sanal | Profil şeması ve `DRY_RUN=1` doğrulandı; tam sanal rootfs kurulumu kasıtlı olarak kapalıdır ve barındırıcıda `virt` çekirdeği/initrd bulunmadığından canlı QEMU açılışı test edilmemiştir |
+| **QEMU ARM64 Virt (`qemu/arm64-virt`)** | Deneysel / Yalnızca Sanal | Profil şeması, `DRY_RUN=1`, `VERIFY_PLATFORM_FULL_OK=1` (`44/44` core testi) ve Debian 13 (`Linux 6.12.117+deb13-arm64`) canlı `phoc 0.46.0` oturumu doğrulandı (`qemu-home-s10.png`, `qemu-settings-s10.png`); fiziksel donanım yokluğu pasif olarak gösterilir, ikinci fiziksel cihaz kanıtı değildir |
 | **Kamera (`fimc-is2`)** | Engellenmiş | `99-exynos8890-fimc-lock.rules` ile `video*`/`v4l-subdev*` düğümleri `0600 root:root` olarak kilitlidir (`VIDIOC_ENUMINPUT` sonsuz döngüsünü önleme amaçlı geçici çözüm) |
 | **Parmak İzi / NFC / GPS / Bildirim LED** | Planlanan / Test Edilmedi | Doğrulanmadı (`untested`) |
 

@@ -1,30 +1,54 @@
 # Pardus Mobile — Engineering Handoff
 
-> **Baseline `HEAD`:** `698a8f9` (`main` == `origin/main`, `research/2204a-readiness` untouched at `f36dc11`)
-> **Target Device:** Samsung Galaxy S7 (`SM-G930F` / `herolte`, Exynos 8890, Linux `3.18.140`, Halium 11, Pardus 23 `arm64`)
+> **Baseline `HEAD`:** `d5191e2` (`main` == `origin/main`)
+> **Platform Vision:** Modüler, donanım uyarlama katmanına sahip Pardus mobil işletim sistemi platformu
+> **First Physical Reference Device:** Samsung Galaxy S7 (`SM-G930F` / `herolte`, Exynos 8890, Linux `3.18.140`, Halium 11, Pardus 23 `arm64`)
+> **Virtual Verification Target:** QEMU ARM64 `virt` (`debian13-arm64.qcow2`, Linux `6.12.117+deb13-arm64`, `phoc 0.46.0`, `GTK 4.18.6`) — *yalnızca sanal doğrulama; ikinci fiziksel cihaz kanıtı değildir.*
 
-## 1. Completed Milestones (Verified & Pushed on `main`)
-- **Security (`4168018`):** `LockController::apply_outcome()` fails closed if `save_persisted_lock_state()` fails; `O_NOFOLLOW`, `create_new(true)`, `0600` file + `0700` dir checks (`37/37` Rust workspace tests pass).
-- **Bluetooth Cold-Boot Bring-Up (`64defc5`, `698a8f9`):** `herolte-bt-attach.py` keeps `CRTSCTS=False` during `115200` baud ROM/firmware handshake and enables `CRTSCTS=True` + `wait_for_cts()` only at `3 Mbps`, restoring `orig_termios` on exit. Verified **3/3** consecutive cold boots on this physical S7 (`herolte`) unit under its current `3.18.140` configuration (`305/305` firmware commands, `hci0 UP RUNNING`, `0` TX/RX errors, live 20s radio scan discovered 2 devices).
-- **Opt-In Ricing Theme Wiring (`a0295bd`):** `PARDUS_PURE_THEME=ricing` applies Matte Slate & Rose tokens in `pardus-pure-settings` without altering default `APP_GTK4_CSS` or `SHELL_CSS`.
-- **Sprint 3 — `zbus` D-Bus Architecture (3-Part Status, NOT yet integrated into `pardus-pure-core`):**
-  - *1. Isolated prototype (`scratch/zbus-proto`, WSL2):* **Implemented** (`zbus 4.4.0`, `blocking` + `async-io`, pure Rust) with `Manager.GetSessionByPID`, BlueZ `ObjectManager` multi-adapter discovery, `BackgroundBusWorker`, `SystemBusError` classification, a manual/test cache-invalidation hook `mark_properties_changed()`, and a separate `zbus::blocking::MessageIterator` + `MatchRule` + `SignalCoalescer` signal listener (`run_signal_subscription_loop`). **6/6** WSL2 unit tests and `clippy -D warnings` pass; `aarch64-unknown-linux-gnu` check passed as a **compile-check only** (not executed on S7).
-  - *2. Live S7 signal verification:* **Not run** (`busctl introspect` only verified static D-Bus contracts for `login1.Session.SetBrightness`, `BlueZ Adapter1.Powered`, and `NetworkManager.WirelessEnabled`).
-  - *3. `pardus-pure-core` integration:* **Pending** (gated on Sprint 2 physical BT audio tests).
+---
 
-## 2. Active & Blocked Queue
-| Sprint / Track | Status | Details & Blocker |
-|---|---|---|
-| **Sprint 1: `pardus-pure-settings` Ricing UI** | `BLOCKED_WAITING_FOR_USER` | Default UI screenshot verified (`134K`). Ricing test binary (`PARDUS_PURE_SETTINGS_TEST_INSTANCE=1`) compiled, but `pardus-pure-shell` Home (`Layer::Top`) / `PID 4549` occluded it. Needs physical tap or authorized window focus handling without altering compositor behavior. |
-| **Sprint 2: Bluetooth A2DP / HFP Audio** | `BLOCKED_WAITING_FOR_USER` | Software stack verified (`bluez 5.66`, `pulseaudio 14.2`, `module-bluez5-discover`, `SBC/LDAC`, `A2DP/HFP` UUIDs). Requires physical BT headset/speaker in pairing mode. |
-| **Sprint 3: `system.rs` `zbus` Integration** | `QUEUED` (gated on Sprint 2) | Isolated `zbus-proto` **implemented** (`6/6` on WSL2, `aarch64` compile-check only; `mark_properties_changed()` is a manual/test hook, separate `MessageIterator` listener implemented in prototype). Live S7 signal verification: **not run**. `pardus-pure-core` integration: **pending** Sprint 2 completion. |
-| **Track A: Pardus 25.2 (Debian 13) Feasibility** | `IN_PROGRESS` | Inspected `scripts/build-pardus-mobile-rootfs.sh` and created [docs/PARDUS_25_FEASIBILITY.md](docs/PARDUS_25_FEASIBILITY.md); next: isolated `arm64-virt` rootfs compatibility check (Pardus 23 untouched). |
-| **Track B: Linux 6.18 LTS / Exynos 8890** | `IN_PROGRESS` | Updated [docs/KERNEL_STRATEGY.md](docs/KERNEL_STRATEGY.md) with 4-stage porting order & risk summary; next: verify Exynos 8890 DT/driver status against 6.18 LTS upstream (read-only). |
+## 1. Proje Kimliği, Rol ve Katkı Ayrımı (TÜBİTAK 2204-A Kaydı)
 
-## 3. Known Limitations & Risks
-- **Warm `rfkill` BT recovery:** After a stopped/failed attach, warm `rfkill 0->1` still yields `RX=""` on `ttySAC1` (distinct from `3/3` cold-boot success).
-- **Initial `HCI_Reset` timeout:** On all 3 cold boots, the 1st `HCI_Reset` (~103 ms after `Power On`) timed out and the built-in single retry (`+2.0 s`) succeeded in `2.34–2.35 ms`.
-- **Uncommitted local workspace change:** `crates/pardus-pure-settings/src/main.rs` has local `PARDUS_PURE_SETTINGS_TEST_INSTANCE=1` support pending Sprint 1 visual completion and GPT review.
+| Katkı Sahibi | Sorumluluk ve Doğrulanabilir Katkı Alanı |
+|---|---|
+| **Soleil (Proje Sahibi)** | Projenin yalnızca bir S7 portu değil modüler bir Pardus mobil platformu olması vizyonu; Halium 11 (`3.18.140`) tabanının korunup Exynos 8890 Mainline araştırmasının ayrı hat olarak yürütülmesi kararı; Matte Slate & Rose ricing tasarım yönü; fiziksel S7 kurulumu, USB RNDIS (`10.15.19.82`) / ADB / SSH erişimi ve canlı cihaz gözlemleri (kilit ekranı dokunmatik/şifre davranışı vb.); `BOOT`/`RECOVERY`/`backups/` güvenlik sınırları; ChatGPT + Gemini çift taraflı denetim sürecinin ve ROCCAT Magma RGB ilerleme takibinin yönetilmesi. |
+| **ChatGPT (Mimari ve Eleştirel Denetçi)** | TÜBİTAK 2204-A jüri perspektifiyle mimari inceleme, güvenlik ve kanıt denetimi, sprint önceliklendirme ve kabul kriterlerinin belirlenmesi. |
+| **Gemini (Uygulama ve Teknik Doğrulama)** | Rust/GTK3/GTK4/Python kodlaması, WSL2 ARM64 çapraz derleme, `cargo test`/`clippy`, QEMU Debian 13 sanal doğrulama otomasyonu ve canlı S7 üzerinde onaylı salt-okunur teşhis/ölçüm yürütülmesi. |
 
-## 4. Next Recommended Unblocked Task
-- Continue Track A (`Pardus 25.2` rootfs dry-run/package compatibility verification) and Track B (`Linux 6.18 LTS` Exynos 8890 DT/driver gap matrix) until physical S7 interaction unblocks Sprint 1 & Sprint 2.
+---
+
+## 2. Tamamlanan Aşamalar (`main` Üzerinde Doğrulanmış)
+
+- **Güvenlik & Kilit Çekirdeği (`4168018`, `db5d2ba`):** `LockController` fail-closed kalıcılık (`O_NOFOLLOW`, `create_new(true)`, `0600`/`0700`); `LinuxPamBackend::authenticate("pardus", "pardus")` canlı S7 üzerinde `Authenticated` olarak doğrulandı. *(Fiziksel dokunmatik kilit açma testi Soleil dönüşüne açık bekliyor.)*
+- **Tek Kaynak Tasarım Sistemi & `phoc 0.28.0` Düzeltmesi (`ab8d3d4`, `db5d2ba`, `714b87e`):** `design-system/design-tokens.json` -> `pardus-ricing-gtk{3,4}.css` + `generated_tokens.rs` (`12` WCAG AA kontrolü, `0` sapma). `HomeLayerPolicy::reconcile` (`!w.minimized`) ile canlı S7 `phoc 0.28.0` pencere odak/örtme sorunu çözüldü.
+- **Sprint 8 (`8e0d1b4`):** S7'deki **PulseAudio 14.2** için `pactl info` + `pactl list sinks` Türkçe/İngilizce ayrıştırıcısı; canlı S7 `/sys/class/backlight` okuma-yazma-geri yükleme (`332/365 -> 182 -> 332`); `pardus-pure-settings` Wi-Fi tarama listesi (`s7-settings-s8.png`).
+- **Sprint 9 (`93af1c9`):**
+  - Parolayı `nmcli` argümanına veya geçici dosyaya yazmadan doğrudan **NetworkManager D-Bus (`zbus`)** `AddAndActivateConnection` üzerinden ileten WPA/RSN parola diyalogu (`Hatalı parola`, `Zaman aşımı`, `Ağa erişilemiyor` ayrımı).
+  - Quick Settings (`shade.rs`) parlaklık, ses, mute ve Wi-Fi kutucuklarının `pardus-pure-core` ortak adaptörlerine bağlanması.
+  - Canlı S7 ses/mute doğrulaması: `INIT_VOL=55 INIT_MUTE=hayır -> SET_40_READBACK=40 SET_MUTE1_READBACK=evet -> RESTORED_VOL=55 RESTORED_MUTE=hayır`.
+  - QEMU Debian 13 tam doğrulama: `VERIFY_PLATFORM_FULL_OK=1` (`44/44` core testi QEMU içinde geçti).
+- **Sprint 10 (`d5191e2`):**
+  - `org.freedesktop.NetworkManager` `PropertiesChanged` + `NameOwnerChanged` olay tabanlı senkronizasyon (`bus.rs` + `system.rs` + `Settings` + `Shade`), tekrar eden durumların filtrelenmesi (deduplication) ve bağlantı kopmasında yeniden okuma (`130/130` Rust testi, `clippy -D warnings` 0 uyarı, `VERIFY_PLATFORM_QUICK_OK=1`).
+  - Canlı S7 üzerinde `nmcli radio wifi off/on` sırasında `dbus-monitor` ile `PropertiesChanged` sinyalleri doğrulandı (`s7-settings-s10.png`).
+  - Canlı QEMU Debian 13 `phoc` (`wayland-0`, `HEADLESS-1` `360x640@60Hz`) oturumunda `qemu-home-s10.png` ve `qemu-settings-s10.png` yakalanarak sahte donanım üretilmediği (`Bağlı değil / Kullanılamıyor`) doğrulandı.
+
+---
+
+## 3. Başarısız Denemeler, Açık Sorunlar ve Riskler
+
+- **Bluetooth (`BCM4359` / `hci0`) Sıcak Yeniden Başlatma:**
+  - *Doğrulanan:* Soğuk açılışta (`t=9.6s..11.8s` `/proc/bluetooth/uart/log`) `herolte-bt-attach` `115200` baud (`crtscts=False`) ile `HCI_Reset` (`0x0C03`) yanıtı alıp `bcm4359C0_semco.hcd` (`305` komut) yüklemekte ve `3000000` baud (`crtscts=True`) + `N_HCI` (`HCI_UART_H4`) geçişini tamamlamaktadır (`3/3` soğuk açılış başarısı).
+  - *Başarısız / Açık Sorun:* Sıcak `rfkill 0->1` veya `BT Power Off->On` sonrası `dmesg` içinde `Frame reassembly failed (-84)`, `0x0c24/0x0c52/0x0c14 tx timeout`, `s3c2410_serial` içinde `fe:7 brk:7` görülmekte ve yeniden başlatılan `herolte-bt-attach` `115200` baud'da ilk `0x0C03` komutunda `HCI event timeout, partial=` ile düşmektedir. Kök neden (baudrate/H4 senkron kayması vs `BT_LPM_ENABLE` / güç dizilimi) henüz **kesinleşmemiştir**; canlı S7 üzerinde onaylı kontrollü test planı gerektirir.
+- **Fiziksel Cihazda Açık Kalan Doğrulamalar (Soleil ile Yapılacak):**
+  1. Kilit ekranında fiziksel dokunmatik ile doğru/yanlış `pardus` parolası, OSK ve Enter testi.
+  2. Gerçek S7'de yeni WPA2 Wi-Fi ağına parola diyalogundan bağlanma, yanlış parola hata mesajı ve kayıtlı profil testi.
+  3. Bluetooth A2DP/HFP ses yönlendirme (fiziksel BT kulaklık/hoparlör ile).
+- **Mainline Linux (`Exynos 8890`):** Araştırma hattıdır (`docs/EXYNOS8890_MAINLINE_DTS_ROADMAP.md`); upstream Linux ağacında `exynos8890` DTS bulunmamaktadır ve S7 üzerinde mainline boot edildiği iddia edilmemektedir.
+
+---
+
+## 4. Güvenlik Sınırları (`AGENTS.md`)
+
+- `c:\Users\Admin\Desktop\ios16s7\backups\` içeriği **asla** değiştirilmez/silinmez.
+- `/dev/sda6` (`RECOVERY`) bölümüne **asla** yazılmaz.
+- `/dev/sda5` (`BOOT`), `PARAM` ve cihaz yeniden başlatma işlemleri açık kullanıcı onayı olmadan yapılmaz; `BOOT` yazımında önceden yedek + `dd` + read-back `SHA-256` doğrulaması zorunludur.
