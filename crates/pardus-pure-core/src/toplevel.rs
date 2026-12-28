@@ -3,6 +3,7 @@
 //! without PID guessing or "app stays on top" Z-order bugs.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -35,15 +36,18 @@ pub enum ToplevelCmd {
 pub struct ToplevelController {
     windows: Arc<Mutex<Vec<ToplevelInfo>>>,
     pending_cmds: Arc<Mutex<Vec<ToplevelCmd>>>,
+    revision: Arc<AtomicU64>,
 }
 
 impl ToplevelController {
     pub fn start() -> Self {
         let windows = Arc::new(Mutex::new(Vec::new()));
         let pending_cmds = Arc::new(Mutex::new(Vec::new()));
+        let revision = Arc::new(AtomicU64::new(0));
 
         let w_clone = Arc::clone(&windows);
         let c_clone = Arc::clone(&pending_cmds);
+        let r_clone = Arc::clone(&revision);
 
         thread::spawn(move || {
             let Ok(conn) = Connection::connect_to_env() else {
@@ -60,6 +64,7 @@ impl ToplevelController {
                 next_id: 1,
                 handles: HashMap::new(),
                 shared: w_clone,
+                revision: r_clone,
             };
 
             let _ = event_queue.roundtrip(&mut state);
@@ -115,7 +120,13 @@ impl ToplevelController {
         Self {
             windows,
             pending_cmds,
+            revision,
         }
+    }
+
+    /// Monotonic revision bumped whenever `wlr-foreign-toplevel` commits a state change (`Done`/`Closed`).
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
     }
 
     pub fn list(&self) -> Vec<ToplevelInfo> {
@@ -144,6 +155,7 @@ struct WaylandState {
     next_id: u32,
     handles: HashMap<u32, HandleEntry>,
     shared: Arc<Mutex<Vec<ToplevelInfo>>>,
+    revision: Arc<AtomicU64>,
 }
 
 impl WaylandState {
@@ -151,6 +163,7 @@ impl WaylandState {
         let mut list: Vec<ToplevelInfo> = self.handles.values().map(|e| e.info.clone()).collect();
         list.sort_by_key(|i| i.id);
         *self.shared.lock().unwrap_or_else(|e| e.into_inner()) = list;
+        self.revision.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -286,5 +299,189 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for WaylandState {
             }
             _ => {}
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeLayerTarget {
+    Top,
+    Bottom,
+}
+
+/// Deterministic window-lifecycle policy that keeps `home_win`'s Wayland layer
+/// synchronized with active `wlr-foreign-toplevel` application windows.
+///
+/// - When any non-minimized toplevel is active (whether launched from dock,
+///   drawer, shade, D-Bus activation, or another app), home yields to `Bottom`.
+/// - When `on_home_requested()` is invoked (followed by async `MinimizeAll`),
+///   currently active IDs are tracked in `suppress_until_minimized` so home does
+///   not flicker back to `Bottom` while `phoc` processes `set_minimized`.
+/// - As soon as `phoc` marks those windows minimized (or closes them), they are
+///   evicted from `suppress_until_minimized`, so re-activating any app immediately
+///   lowers home back to `Bottom`.
+#[derive(Debug, Default)]
+pub struct HomeLayerPolicy {
+    current: Option<HomeLayerTarget>,
+    suppress_until_minimized: Vec<u32>,
+}
+
+impl HomeLayerPolicy {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn current(&self) -> Option<HomeLayerTarget> {
+        self.current
+    }
+
+    /// Called when the user explicitly navigates Home (paired with `ToplevelCmd::MinimizeAll`).
+    pub fn on_home_requested(&mut self, windows: &[ToplevelInfo]) -> HomeLayerTarget {
+        self.suppress_until_minimized = windows
+            .iter()
+            .filter(|w| !w.minimized)
+            .map(|w| w.id)
+            .collect();
+        self.current = Some(HomeLayerTarget::Top);
+        HomeLayerTarget::Top
+    }
+
+    /// Called when the user explicitly launches or activates an application
+    /// (e.g. from Dock, Drawer, Recents, or Shade), clearing any in-flight
+    /// `on_home_requested` suppression so the app is guaranteed foreground visibility
+    /// even on compositors (like `phoc 0.28.0`) that ignore `set_minimized`.
+    pub fn on_app_focused(&mut self) -> HomeLayerTarget {
+        self.suppress_until_minimized.clear();
+        self.current = Some(HomeLayerTarget::Bottom);
+        HomeLayerTarget::Bottom
+    }
+
+    /// Reconciles the home surface layer with the latest `wlr-foreign-toplevel` snapshot.
+    /// Returns `Some(target)` ONLY when a layer transition is needed.
+    pub fn reconcile(&mut self, windows: &[ToplevelInfo]) -> Option<HomeLayerTarget> {
+        // Evict any suppressed ID that has now been minimized or closed by the compositor.
+        self.suppress_until_minimized.retain(|id| {
+            windows
+                .iter()
+                .any(|w| w.id == *id && !w.minimized && w.activated)
+        });
+
+        let has_foreground_app = windows
+            .iter()
+            .any(|w| !w.minimized && w.activated && !self.suppress_until_minimized.contains(&w.id));
+
+        let desired = if has_foreground_app {
+            HomeLayerTarget::Bottom
+        } else {
+            HomeLayerTarget::Top
+        };
+
+        if self.current != Some(desired) {
+            self.current = Some(desired);
+            Some(desired)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn win(id: u32, activated: bool, minimized: bool) -> ToplevelInfo {
+        ToplevelInfo {
+            id,
+            title: format!("App {id}"),
+            app_id: format!("app.{id}"),
+            activated,
+            minimized,
+        }
+    }
+
+    #[test]
+    fn empty_desktop_keeps_home_on_top() {
+        let mut policy = HomeLayerPolicy::new();
+        assert_eq!(policy.reconcile(&[]), Some(HomeLayerTarget::Top));
+        assert_eq!(policy.reconcile(&[]), None);
+    }
+
+    #[test]
+    fn externally_activated_app_lowers_home_to_bottom() {
+        let mut policy = HomeLayerPolicy::new();
+        assert_eq!(policy.reconcile(&[]), Some(HomeLayerTarget::Top));
+
+        // App launched via D-Bus/other app/SSH becomes active without dock click.
+        let active = vec![win(10, true, false)];
+        assert_eq!(policy.reconcile(&active), Some(HomeLayerTarget::Bottom));
+        assert_eq!(policy.reconcile(&active), None);
+    }
+
+    #[test]
+    fn home_request_does_not_flicker_while_minimize_all_is_in_flight() {
+        let mut policy = HomeLayerPolicy::new();
+        let active = vec![win(10, true, false)];
+        assert_eq!(policy.reconcile(&active), Some(HomeLayerTarget::Bottom));
+
+        // User swipes Home -> MinimizeAll sent asynchronously.
+        assert_eq!(policy.on_home_requested(&active), HomeLayerTarget::Top);
+
+        // Compositor has not yet processed set_minimized: must NOT flicker to Bottom.
+        assert_eq!(policy.reconcile(&active), None);
+
+        // Compositor finishes minimizing window 10 -> stays Top and clears suppression.
+        let minimized = vec![win(10, false, true)];
+        assert_eq!(policy.reconcile(&minimized), None);
+
+        // Later, user or D-Bus re-activates window 10 -> immediately lowers Home.
+        let reactivated = vec![win(10, true, false)];
+        assert_eq!(
+            policy.reconcile(&reactivated),
+            Some(HomeLayerTarget::Bottom)
+        );
+    }
+
+    #[test]
+    fn closing_last_app_returns_home_to_top() {
+        let mut policy = HomeLayerPolicy::new();
+        let active = vec![win(10, true, false)];
+        assert_eq!(policy.reconcile(&active), Some(HomeLayerTarget::Bottom));
+
+        // App closes.
+        assert_eq!(policy.reconcile(&[]), Some(HomeLayerTarget::Top));
+    }
+
+    #[test]
+    fn new_app_opened_while_previous_app_is_minimizing_lowers_home() {
+        let mut policy = HomeLayerPolicy::new();
+        let app1 = vec![win(10, true, false)];
+        assert_eq!(policy.on_home_requested(&app1), HomeLayerTarget::Top);
+
+        // Brand-new app 20 appears and activates while app 10 is still minimizing.
+        let both = vec![win(10, false, false), win(20, true, false)];
+        assert_eq!(policy.reconcile(&both), Some(HomeLayerTarget::Bottom));
+    }
+
+    #[test]
+    fn re_focusing_suppressed_app_clears_suppression_even_if_compositor_ignored_minimize() {
+        let mut policy = HomeLayerPolicy::new();
+        let active = vec![win(10, true, false)];
+        assert_eq!(policy.on_home_requested(&active), HomeLayerTarget::Top);
+
+        // Compositor (e.g. phoc 0.28.0) ignored MinimizeAll: window 10 is still activated.
+        assert_eq!(policy.reconcile(&active), None);
+
+        // User explicitly selects/launches app 10 again -> suppression clears, Home stays Bottom.
+        assert_eq!(policy.on_app_focused(), HomeLayerTarget::Bottom);
+        assert_eq!(policy.reconcile(&active), None);
+        assert_eq!(policy.current(), Some(HomeLayerTarget::Bottom));
+    }
+
+    #[test]
+    fn failed_launch_recovers_home_back_to_top_on_next_reconcile() {
+        let mut policy = HomeLayerPolicy::new();
+        assert_eq!(policy.on_app_focused(), HomeLayerTarget::Bottom);
+        // If launch fails and no active non-minimized window exists, reconcile recovers Home to Top.
+        assert_eq!(policy.reconcile(&[]), Some(HomeLayerTarget::Top));
+        assert_eq!(policy.current(), Some(HomeLayerTarget::Top));
     }
 }

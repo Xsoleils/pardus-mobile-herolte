@@ -182,8 +182,15 @@ pub fn build_home(
     flow.set_selection_mode(gtk::SelectionMode::None);
     flow.set_margin_top(18);
 
+    let on_focus: Rc<dyn Fn()> = {
+        let st = Rc::clone(state);
+        Rc::new(move || {
+            st.borrow_mut().home_layer_policy.on_app_focused();
+        })
+    };
+
     for &app in GRID_APPS {
-        let btn = make_app_tile(app, 54, true, &home_win, None);
+        let btn = make_app_tile(app, 54, true, &home_win, Some(Rc::clone(&on_focus)));
         flow.add(&btn);
     }
     grid_scroll.add(&flow);
@@ -194,7 +201,7 @@ pub fn build_home(
     dock.set_homogeneous(true);
     dock.style_context().add_class("pure-dock");
     for &app in DOCK_APPS {
-        let btn = make_app_tile(app, 54, false, &home_win, None);
+        let btn = make_app_tile(app, 54, false, &home_win, Some(Rc::clone(&on_focus)));
         dock.pack_start(&btn, true, true, 0);
     }
 

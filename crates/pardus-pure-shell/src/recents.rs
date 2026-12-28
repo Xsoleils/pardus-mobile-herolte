@@ -278,9 +278,13 @@ fn rebuild_recents(
                     });
                 } else if dx.abs() < 12.0 && dy.abs() < 12.0 {
                     hw.set_layer(Layer::Bottom);
+                    {
+                        let mut s = st.borrow_mut();
+                        s.home_layer_policy.on_app_focused();
+                        s.recents_visible = false;
+                    }
                     tc.send(ToplevelCmd::Activate(id));
                     rw.hide();
-                    st.borrow_mut().recents_visible = false;
                 } else {
                     sl.move_(&ce, 0, CARD_REST_Y);
                 }

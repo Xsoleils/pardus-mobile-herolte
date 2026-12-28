@@ -24,7 +24,9 @@ use pardus_pure_core::system::{
     set_osk_visible_async as set_osk_visible, BusServiceAvailability,
 };
 use pardus_pure_core::theme::SHELL_CSS;
-use pardus_pure_core::toplevel::{ToplevelCmd, ToplevelController};
+use pardus_pure_core::toplevel::{
+    HomeLayerPolicy, HomeLayerTarget, ToplevelCmd, ToplevelController,
+};
 
 /// Dispatches a `Send` callback onto the GTK main loop via `glib::idle_add`
 /// (always queued as an asynchronous source on the default `MainContext`, never
@@ -49,6 +51,7 @@ pub struct ShellState {
     pub night_enabled: bool,
     pub wifi_on: bool,
     pub bt_on: bool,
+    pub home_layer_policy: HomeLayerPolicy,
 }
 
 pub fn logical_display_size() -> (i32, i32) {
@@ -174,6 +177,7 @@ fn main() {
         night_enabled: false,
         wifi_on: true,
         bt_on: true,
+        home_layer_policy: HomeLayerPolicy::new(),
     }));
 
     let night_win = build_night_overlay();
@@ -339,6 +343,8 @@ fn main() {
             sh.close(&st);
             rw.close(&st);
             set_osk_visible(false);
+            let snap = tc.list();
+            st.borrow_mut().home_layer_policy.on_home_requested(&snap);
             tc.send(ToplevelCmd::MinimizeAll);
             hw.set_layer(Layer::Top);
             hw.show_all();
@@ -368,6 +374,39 @@ fn main() {
 
     let nav_ui = nav::build_nav(on_home, on_recents);
     *nav_win_slot.borrow_mut() = Some(nav_ui.win.clone());
+
+    // Event-revision-gated reconciliation: zero list cloning or Wayland calls while idle;
+    // reconciles immediately when wlr-foreign-toplevel commits Done/Closed or when an overlay closes.
+    {
+        let hw = home_ui.home_win.clone();
+        let tc = toplevels.clone();
+        let st = Rc::clone(&state);
+        let mut last_rev: u64 = u64::MAX;
+        let mut was_overlay_active = false;
+        glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
+            let s = st.borrow();
+            let overlay_active =
+                s.lock_visible || s.drawer_visible || s.shade_visible || s.recents_visible;
+            drop(s);
+            if overlay_active {
+                was_overlay_active = true;
+                return glib::ControlFlow::Continue;
+            }
+            let rev = tc.revision();
+            if rev != last_rev || was_overlay_active {
+                last_rev = rev;
+                was_overlay_active = false;
+                let snap = tc.list();
+                if let Some(target) = st.borrow_mut().home_layer_policy.reconcile(&snap) {
+                    match target {
+                        HomeLayerTarget::Top => hw.set_layer(Layer::Top),
+                        HomeLayerTarget::Bottom => hw.set_layer(Layer::Bottom),
+                    }
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
 
     struct NetUiTarget {
         lbl_net: gtk::Label,
