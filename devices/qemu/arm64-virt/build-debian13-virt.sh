@@ -47,6 +47,11 @@ if [ "$DRY_RUN" = "1" ]; then
   exit 0
 fi
 
+if [ "$(id -u)" -ne 0 ]; then
+  echo "ERROR: non-dry-run image assembly must run as root (e.g. wsl -u root or sudo) so mke2fs -d preserves rootfs permissions/device nodes." >&2
+  exit 1
+fi
+
 mkdir -p "$OUT_DIR"
 ROOTFS_DIR="/tmp/pardus-qemu-${SUITE}-rootfs"
 RAW_IMG="${OUT_DIR}/debian13-arm64.raw"
@@ -59,7 +64,7 @@ cleanup_on_err() {
 trap cleanup_on_err ERR
 
 rm -rf "$ROOTFS_DIR" "$RAW_IMG" "$QCOW2_TMP"
-mmdebstrap --mode=unshare --arch=arm64 --variant=minbase \
+mmdebstrap --mode=root --arch=arm64 --variant=minbase \
   --aptopt='Acquire::http::Timeout "15"' \
   --include=systemd,systemd-sysv,udev,dbus,openssh-server,network-manager,linux-image-arm64,initramfs-tools,ca-certificates \
   "$SUITE" "$ROOTFS_DIR" "$MIRROR"
