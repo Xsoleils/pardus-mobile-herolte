@@ -11,6 +11,43 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WifiConnectError {
+    WrongPassword,
+    Timeout,
+    NetworkUnreachable,
+    PasswordRequired,
+    ServiceUnavailable(String),
+    Other(String),
+}
+
+impl std::fmt::Display for WifiConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WrongPassword => {
+                write!(f, "Hatalı Wi-Fi parolası veya kimlik doğrulama reddedildi")
+            }
+            Self::Timeout => write!(f, "Wi-Fi bağlantısı zaman aşımına uğradı"),
+            Self::NetworkUnreachable => {
+                write!(f, "Ağa erişilemiyor veya Wi-Fi donanımı hazır değil")
+            }
+            Self::PasswordRequired => write!(f, "Bu ağ için parola gerekli"),
+            Self::ServiceUnavailable(msg) => write!(f, "NetworkManager erişilemiyor: {msg}"),
+            Self::Other(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+/// Maps NetworkManager `NMDeviceStateReason` codes to structured `WifiConnectError`.
+pub fn classify_nm_reason(reason: u32) -> WifiConnectError {
+    match reason {
+        7 | 10 => WifiConnectError::WrongPassword,
+        5 | 9 => WifiConnectError::Timeout,
+        3 | 11 | 12 | 38 => WifiConnectError::NetworkUnreachable,
+        other => WifiConnectError::Other(format!("Bağlantı sonlandı (NM neden kodu: {other})")),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BusServiceAvailability {
     Available,
     Degraded,
@@ -402,6 +439,17 @@ pub fn set_brightness_percent(pct: u8) {
     let mut cmd = Command::new("brightnessctl");
     cmd.args(["set", &format!("{clamped}%")]);
     spawn_reaped(cmd);
+}
+
+/// Applies brightness synchronously (call off the UI thread) and returns the read-back percentage.
+pub fn set_brightness_percent_verified(pct: u8) -> u8 {
+    let clamped = pct.clamp(5, 100);
+    let _ = Command::new("brightnessctl")
+        .args(["set", &format!("{clamped}%")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    get_brightness_percent()
 }
 
 pub fn get_brightness_percent() -> u8 {
@@ -1214,12 +1262,74 @@ pub fn set_default_audio_sink(sink_name: &str) -> Result<String, String> {
     }
 }
 
+/// Sets `@DEFAULT_SINK@` volume percentage via `pactl` and verifies via PA 14.2-compatible read-back.
+pub fn set_audio_volume_percent(pct: u8) -> Result<u8, String> {
+    let clamped = pct.min(100);
+    let status = Command::new("pactl")
+        .args(["set-sink-volume", "@DEFAULT_SINK@", &format!("{clamped}%")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("pactl çalıştırılamadı: {e}"))?;
+    if !status.success() {
+        return Err(format!("set-sink-volume hata kodu: {status}"));
+    }
+    let (_, vol_opt, _) = read_audio_summary();
+    vol_opt.ok_or_else(|| "Ses seviyesi geri okunamadı".to_string())
+}
+
+/// Sets `@DEFAULT_SINK@` mute state via `pactl` and verifies via PA 14.2-compatible read-back.
+pub fn set_audio_mute(mute: bool) -> Result<bool, String> {
+    let arg = if mute { "1" } else { "0" };
+    let status = Command::new("pactl")
+        .args(["set-sink-mute", "@DEFAULT_SINK@", arg])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("pactl çalıştırılamadı: {e}"))?;
+    if !status.success() {
+        return Err(format!("set-sink-mute hata kodu: {status}"));
+    }
+    let (_, vol_opt, actual_mute) = read_audio_summary();
+    if vol_opt.is_none() {
+        return Err("Ses durumu geri okunamadı".to_string());
+    }
+    Ok(actual_mute)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WifiNetworkInfo {
     pub ssid: String,
     pub signal: u8,
     pub secured: bool,
+    pub security_label: String,
     pub active: bool,
+}
+
+pub fn normalize_wifi_security(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() || t == "--" {
+        return "Açık".to_string();
+    }
+    let up = t.to_ascii_uppercase();
+    let has_wpa3 = up.contains("SAE") || up.contains("WPA3");
+    let has_wpa2 = up.contains("WPA2");
+    let has_wpa1 = up.contains("WPA1");
+    let has_wep = up.contains("WEP");
+    match (has_wpa2, has_wpa3) {
+        (true, true) => "WPA2/WPA3".to_string(),
+        (false, true) => "WPA3".to_string(),
+        (true, false) => "WPA2".to_string(),
+        (false, false) => {
+            if has_wpa1 {
+                "WPA".to_string()
+            } else if has_wep {
+                "WEP".to_string()
+            } else {
+                t.to_string()
+            }
+        }
+    }
 }
 
 /// Parses `nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list` output into deduplicated networks.
@@ -1251,8 +1361,8 @@ pub fn parse_nmcli_wifi_list(raw: &str) -> Vec<WifiNetworkInfo> {
             continue;
         }
         let signal = fields[2].trim().parse::<u8>().unwrap_or(0).min(100);
-        let sec = fields[3].trim();
-        let secured = !sec.is_empty() && sec != "--";
+        let security_label = normalize_wifi_security(&fields[3]);
+        let secured = security_label != "Açık";
         if let Some(existing) = nets.iter_mut().find(|n| n.ssid == ssid) {
             if active {
                 existing.active = true;
@@ -1260,12 +1370,16 @@ pub fn parse_nmcli_wifi_list(raw: &str) -> Vec<WifiNetworkInfo> {
             if signal > existing.signal {
                 existing.signal = signal;
             }
-            existing.secured |= secured;
+            if !existing.secured && secured {
+                existing.secured = true;
+                existing.security_label = security_label;
+            }
         } else {
             nets.push(WifiNetworkInfo {
                 ssid,
                 signal,
                 secured,
+                security_label,
                 active,
             });
         }
@@ -1304,29 +1418,104 @@ pub fn scan_wifi_networks() -> Result<Vec<WifiNetworkInfo>, String> {
     Ok(parse_nmcli_wifi_list(&String::from_utf8_lossy(&out.stdout)))
 }
 
-/// Connects to a Wi-Fi SSID via `nmcli` (never logs or persists the password in app state).
-pub fn connect_wifi_network(ssid: &str, password: Option<&str>) -> Result<(), String> {
-    let mut cmd = Command::new("nmcli");
-    cmd.args(["dev", "wifi", "connect", ssid]);
-    if let Some(pw) = password {
-        if !pw.is_empty() {
-            cmd.args(["password", pw]);
-        }
-    }
-    let out = cmd
-        .output()
-        .map_err(|e| format!("nmcli çalıştırılamadı: {e}"))?;
-    if out.status.success() {
-        invalidate_radio_cache();
-        Ok(())
+pub fn classify_wifi_error(raw: &str) -> WifiConnectError {
+    let low = raw.to_ascii_lowercase();
+    if low.contains("secrets were required")
+        || low.contains("no secrets")
+        || low.contains("bad password")
+        || low.contains("incorrect password")
+        || low.contains("auth")
+        || low.contains("parola")
+    {
+        WifiConnectError::WrongPassword
+    } else if low.contains("timeout") || low.contains("timed out") || low.contains("zaman aşımı")
+    {
+        WifiConnectError::Timeout
+    } else if low.contains("no network with ssid")
+        || low.contains("not found")
+        || low.contains("unreachable")
+        || low.contains("no wi-fi device")
+    {
+        WifiConnectError::NetworkUnreachable
     } else {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(if err.is_empty() {
-            "Wi-Fi bağlantısı başarısız".to_string()
-        } else {
-            err
+        WifiConnectError::Other(raw.trim().to_string())
+    }
+}
+
+/// Returns `true` if NetworkManager already has a saved Wi-Fi connection profile for `ssid`.
+pub fn has_saved_wifi_profile(ssid: &str) -> bool {
+    #[cfg(feature = "zbus-backend")]
+    {
+        crate::bus::has_saved_wifi_profile_zbus(ssid)
+    }
+    #[cfg(not(feature = "zbus-backend"))]
+    {
+        let Ok(out) = Command::new("nmcli")
+            .args(["-t", "-f", "NAME,TYPE", "connection", "show"])
+            .output()
+        else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+            let mut parts = line.splitn(2, ':');
+            let name = parts.next().unwrap_or("");
+            let ctype = parts.next().unwrap_or("");
+            name == ssid && ctype == "802-11-wireless"
         })
     }
+}
+
+/// Connects to a Wi-Fi SSID via NetworkManager D-Bus (`zbus-backend`) without passing secrets in argv/files/logs.
+pub fn connect_wifi_network_with_options(
+    ssid: &str,
+    password: Option<&str>,
+    security_label: &str,
+    save_profile: bool,
+) -> Result<(), WifiConnectError> {
+    #[cfg(feature = "zbus-backend")]
+    let res = crate::bus::connect_wifi_zbus(ssid, password, security_label, save_profile);
+    #[cfg(not(feature = "zbus-backend"))]
+    let res = {
+        use std::io::Write;
+        let _ = (security_label, save_profile);
+        let mut cmd = Command::new("nmcli");
+        if password.is_some_and(|p| !p.is_empty()) {
+            cmd.args(["--wait", "15", "dev", "wifi", "connect", ssid, "--ask"]);
+            cmd.stdin(Stdio::piped());
+        } else {
+            cmd.args(["--wait", "15", "dev", "wifi", "connect", ssid]);
+        }
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| WifiConnectError::ServiceUnavailable(e.to_string()))?;
+        if let Some(pw) = password.filter(|p| !p.is_empty()) {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = writeln!(stdin, "{pw}");
+            }
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| WifiConnectError::Other(e.to_string()))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(classify_wifi_error(&err))
+        }
+    };
+    if res.is_ok() {
+        invalidate_radio_cache();
+    }
+    res
+}
+
+/// Connects to a Wi-Fi SSID (never logs or passes passwords in command-line arguments).
+pub fn connect_wifi_network(ssid: &str, password: Option<&str>) -> Result<(), String> {
+    connect_wifi_network_with_options(ssid, password, "WPA2", true).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -1623,5 +1812,29 @@ mod tests {
         let t0 = std::time::Instant::now();
         set_osk_visible_async(false);
         assert!(t0.elapsed() < std::time::Duration::from_millis(25));
+    }
+
+    #[test]
+    fn wifi_security_and_error_classification_work() {
+        assert_eq!(normalize_wifi_security("--"), "Açık");
+        assert_eq!(normalize_wifi_security("WPA2"), "WPA2");
+        assert_eq!(normalize_wifi_security("WPA2 SAE"), "WPA2/WPA3");
+        assert_eq!(normalize_wifi_security("SAE"), "WPA3");
+
+        assert_eq!(
+            classify_wifi_error("Error: Secrets were required, but not provided."),
+            WifiConnectError::WrongPassword
+        );
+        assert_eq!(
+            classify_wifi_error("Connection activation timed out"),
+            WifiConnectError::Timeout
+        );
+        assert_eq!(
+            classify_wifi_error("No network with SSID 'TestNet' found."),
+            WifiConnectError::NetworkUnreachable
+        );
+        assert_eq!(classify_nm_reason(7), WifiConnectError::WrongPassword);
+        assert_eq!(classify_nm_reason(9), WifiConnectError::Timeout);
+        assert_eq!(classify_nm_reason(38), WifiConnectError::NetworkUnreachable);
     }
 }

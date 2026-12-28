@@ -1577,6 +1577,229 @@ impl BusFacade {
     }
 }
 
+#[cfg(feature = "zbus-backend")]
+use crate::system::{classify_nm_reason, WifiConnectError};
+
+#[cfg(feature = "zbus-backend")]
+fn find_wifi_device_path(conn: &Connection) -> Result<OwnedObjectPath, WifiConnectError> {
+    let proxy = zbus::blocking::Proxy::new(
+        conn,
+        NM_BUS_NAME,
+        NM_PATH_NS,
+        "org.freedesktop.NetworkManager",
+    )
+    .map_err(|e| WifiConnectError::ServiceUnavailable(e.to_string()))?;
+    let devices: Vec<OwnedObjectPath> = proxy
+        .call("GetAllDevices", &())
+        .map_err(|e| WifiConnectError::ServiceUnavailable(e.to_string()))?;
+    for dev in devices {
+        let dtype = zbus::blocking::Proxy::new(
+            conn,
+            NM_BUS_NAME,
+            dev.as_str(),
+            "org.freedesktop.NetworkManager.Device",
+        )
+        .ok()
+        .and_then(|dproxy| dproxy.get_property::<u32>("DeviceType").ok());
+        if dtype == Some(2) {
+            return Ok(dev);
+        }
+    }
+    Err(WifiConnectError::NetworkUnreachable)
+}
+
+#[cfg(feature = "zbus-backend")]
+fn find_saved_wifi_connection(conn: &Connection, ssid: &str) -> Option<OwnedObjectPath> {
+    let settings = zbus::blocking::Proxy::new(
+        conn,
+        NM_BUS_NAME,
+        "/org/freedesktop/NetworkManager/Settings",
+        "org.freedesktop.NetworkManager.Settings",
+    )
+    .ok()?;
+    let conns: Vec<OwnedObjectPath> = settings.call("ListConnections", &()).ok()?;
+    for cpath in conns {
+        let Ok(cproxy) = zbus::blocking::Proxy::new(
+            conn,
+            NM_BUS_NAME,
+            cpath.as_str(),
+            "org.freedesktop.NetworkManager.Settings.Connection",
+        ) else {
+            continue;
+        };
+        let Ok(map): Result<HashMap<String, HashMap<String, OwnedValue>>, _> =
+            cproxy.call("GetSettings", &())
+        else {
+            continue;
+        };
+        let is_wifi = map
+            .get("connection")
+            .and_then(|c| c.get("type"))
+            .and_then(|v| <&str>::try_from(v).ok())
+            == Some("802-11-wireless");
+        if !is_wifi {
+            continue;
+        }
+        if let Some(zbus::zvariant::Value::Array(arr)) = map
+            .get("802-11-wireless")
+            .and_then(|w| w.get("ssid"))
+            .map(|v| &**v)
+        {
+            let raw_ssid: Vec<u8> = arr.iter().filter_map(|el| u8::try_from(el).ok()).collect();
+            if raw_ssid == ssid.as_bytes() {
+                drop(cproxy);
+                return Some(cpath);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(feature = "zbus-backend")]
+pub fn has_saved_wifi_profile_zbus(ssid: &str) -> bool {
+    let Ok(conn) = Connection::system() else {
+        return false;
+    };
+    find_saved_wifi_connection(&conn, ssid).is_some()
+}
+
+/// Connects to Wi-Fi strictly over NetworkManager D-Bus without exposing secrets in argv/files/logs.
+#[cfg(feature = "zbus-backend")]
+pub fn connect_wifi_zbus(
+    ssid: &str,
+    password: Option<&str>,
+    security_label: &str,
+    save_profile: bool,
+) -> Result<(), WifiConnectError> {
+    let conn =
+        Connection::system().map_err(|e| WifiConnectError::ServiceUnavailable(e.to_string()))?;
+    let dev_path = find_wifi_device_path(&conn)?;
+    let nm = zbus::blocking::Proxy::new(
+        &conn,
+        NM_BUS_NAME,
+        NM_PATH_NS,
+        "org.freedesktop.NetworkManager",
+    )
+    .map_err(|e| WifiConnectError::ServiceUnavailable(e.to_string()))?;
+
+    let active_path: OwnedObjectPath = match password.filter(|p| !p.is_empty()) {
+        None => {
+            if let Some(saved) = find_saved_wifi_connection(&conn, ssid) {
+                let root: zbus::zvariant::ObjectPath<'_> =
+                    zbus::zvariant::ObjectPath::try_from("/")
+                        .map_err(|e| WifiConnectError::Other(e.to_string()))?;
+                nm.call("ActivateConnection", &(saved, dev_path.clone(), root))
+                    .map_err(|e| WifiConnectError::Other(e.to_string()))?
+            } else if !security_label.is_empty() && security_label != "Açık" {
+                return Err(WifiConnectError::PasswordRequired);
+            } else {
+                let mut conn_sec: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+                conn_sec.insert("id", zbus::zvariant::Value::from(ssid));
+                conn_sec.insert("type", zbus::zvariant::Value::from("802-11-wireless"));
+                conn_sec.insert("autoconnect", zbus::zvariant::Value::from(save_profile));
+
+                let mut wifi_sec: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+                wifi_sec.insert(
+                    "ssid",
+                    zbus::zvariant::Value::from(ssid.as_bytes().to_vec()),
+                );
+                wifi_sec.insert("mode", zbus::zvariant::Value::from("infrastructure"));
+
+                let mut settings: HashMap<&str, HashMap<&str, zbus::zvariant::Value<'_>>> =
+                    HashMap::new();
+                settings.insert("connection", conn_sec);
+                settings.insert("802-11-wireless", wifi_sec);
+
+                let root: zbus::zvariant::ObjectPath<'_> =
+                    zbus::zvariant::ObjectPath::try_from("/")
+                        .map_err(|e| WifiConnectError::Other(e.to_string()))?;
+                let (_settings_path, ac_path): (OwnedObjectPath, OwnedObjectPath) = nm
+                    .call(
+                        "AddAndActivateConnection",
+                        &(settings, dev_path.clone(), root),
+                    )
+                    .map_err(|e| WifiConnectError::Other(e.to_string()))?;
+                ac_path
+            }
+        }
+        Some(pw) => {
+            let mut conn_sec: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+            conn_sec.insert("id", zbus::zvariant::Value::from(ssid));
+            conn_sec.insert("type", zbus::zvariant::Value::from("802-11-wireless"));
+            conn_sec.insert("autoconnect", zbus::zvariant::Value::from(save_profile));
+
+            let mut wifi_sec: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+            wifi_sec.insert(
+                "ssid",
+                zbus::zvariant::Value::from(ssid.as_bytes().to_vec()),
+            );
+            wifi_sec.insert("mode", zbus::zvariant::Value::from("infrastructure"));
+
+            let key_mgmt = if security_label.contains("WPA3") && !security_label.contains("WPA2") {
+                "sae"
+            } else {
+                "wpa-psk"
+            };
+            let mut wsec: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+            wsec.insert("key-mgmt", zbus::zvariant::Value::from(key_mgmt));
+            wsec.insert("psk", zbus::zvariant::Value::from(pw));
+
+            let mut settings: HashMap<&str, HashMap<&str, zbus::zvariant::Value<'_>>> =
+                HashMap::new();
+            settings.insert("connection", conn_sec);
+            settings.insert("802-11-wireless", wifi_sec);
+            settings.insert("802-11-wireless-security", wsec);
+
+            let root: zbus::zvariant::ObjectPath<'_> = zbus::zvariant::ObjectPath::try_from("/")
+                .map_err(|e| WifiConnectError::Other(e.to_string()))?;
+            let (_settings_path, ac_path): (OwnedObjectPath, OwnedObjectPath) = nm
+                .call(
+                    "AddAndActivateConnection",
+                    &(settings, dev_path.clone(), root),
+                )
+                .map_err(|e| WifiConnectError::Other(e.to_string()))?;
+            ac_path
+        }
+    };
+
+    let ac_proxy = zbus::blocking::Proxy::new(
+        &conn,
+        NM_BUS_NAME,
+        active_path.as_str(),
+        "org.freedesktop.NetworkManager.Connection.Active",
+    )
+    .map_err(|e| WifiConnectError::Other(e.to_string()))?;
+    let dev_proxy = zbus::blocking::Proxy::new(
+        &conn,
+        NM_BUS_NAME,
+        dev_path.as_str(),
+        "org.freedesktop.NetworkManager.Device",
+    )
+    .ok();
+
+    let deadline = Instant::now() + Duration::from_secs(18);
+    while Instant::now() < deadline {
+        match ac_proxy.get_property::<u32>("State") {
+            Ok(2) => return Ok(()),
+            Ok(4) | Err(_) => {
+                let reason = dev_proxy
+                    .as_ref()
+                    .and_then(|d| d.get_property::<(u32, u32)>("StateReason").ok())
+                    .map(|(_st, r)| r)
+                    .unwrap_or(0);
+                return Err(if reason == 0 {
+                    WifiConnectError::WrongPassword
+                } else {
+                    classify_nm_reason(reason)
+                });
+            }
+            Ok(_) => {}
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    Err(WifiConnectError::Timeout)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

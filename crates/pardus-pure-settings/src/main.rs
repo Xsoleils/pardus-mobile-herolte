@@ -4,18 +4,19 @@
 use gtk4::gdk;
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, Label, Orientation,
-    Scale, ScrolledWindow, Stack, StackTransitionType, Switch,
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, CheckButton, CssProvider, Entry,
+    InputPurpose, Label, Orientation, Scale, ScrolledWindow, Stack, StackTransitionType, Switch,
+    Window,
 };
 use pardus_pure_core::system::{
-    collect_status, get_brightness_percent, read_local_clock_status, request_radio_health_async,
-    set_brightness_percent, shutdown_system_bus, toggle_bluetooth_async, toggle_wifi_async,
-    RadioHealth,
+    collect_status, get_brightness_percent, has_saved_wifi_profile, read_local_clock_status,
+    request_radio_health_async, set_audio_mute, set_audio_volume_percent, set_brightness_percent,
+    shutdown_system_bus, toggle_bluetooth_async, toggle_wifi_async, RadioHealth,
 };
 use pardus_pure_core::theme::{APP_GTK4_CSS, RICING_GTK4_CSS};
 use std::cell::{Cell, RefCell};
-use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 struct SettingsNetUi {
     wifi_sub: Label,
@@ -231,6 +232,135 @@ fn make_info_card(
     card.append(&lbl_t);
     card.append(&lbl_v);
     card
+}
+
+fn spawn_wifi_connect(
+    ssid: String,
+    password: Option<String>,
+    security_label: String,
+    save_profile: bool,
+    status_lbl: Label,
+    net_ui: Rc<SettingsNetUi>,
+) {
+    status_lbl.set_text(&format!("{ssid} bağlanılıyor..."));
+    let (ctx, crx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let res = pardus_pure_core::system::connect_wifi_network_with_options(
+            &ssid,
+            password.as_deref(),
+            &security_label,
+            save_profile,
+        );
+        drop(password);
+        let _ = ctx.send(res);
+    });
+    gtk4::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+        match crx.try_recv() {
+            Ok(Ok(())) => {
+                status_lbl.set_text("Bağlandı");
+                trigger_net_refresh(&net_ui);
+                gtk4::glib::ControlFlow::Break
+            }
+            Ok(Err(err)) => {
+                status_lbl.set_text(&format!("Bağlanılamadı: {err}"));
+                gtk4::glib::ControlFlow::Break
+            }
+            Err(_) => gtk4::glib::ControlFlow::Continue,
+        }
+    });
+}
+
+fn prompt_wifi_password_and_connect(
+    app: &Application,
+    ssid: String,
+    security_label: String,
+    use_ricing: bool,
+    status_lbl: Label,
+    net_ui: Rc<SettingsNetUi>,
+) {
+    let dlg = Window::builder()
+        .application(app)
+        .title(format!("{ssid} — Parola"))
+        .default_width(320)
+        .modal(true)
+        .build();
+    let box_v = GtkBox::new(Orientation::Vertical, 10);
+    box_v.set_margin_top(14);
+    box_v.set_margin_bottom(14);
+    box_v.set_margin_start(14);
+    box_v.set_margin_end(14);
+    if use_ricing {
+        box_v.add_css_class("ricing-surface");
+    }
+
+    let title = Label::new(Some(&format!("{ssid} ({security_label})")));
+    title.set_xalign(0.0);
+    title.add_css_class("pure-card-title");
+
+    let pw_entry = Entry::new();
+    pw_entry.set_visibility(false);
+    pw_entry.set_input_purpose(InputPurpose::Password);
+    pw_entry.set_placeholder_text(Some("Wi-Fi parolası"));
+    pw_entry.set_size_request(-1, 48);
+
+    let save_chk = CheckButton::with_label("Bu ağı kaydet (otomatik bağlan)");
+    save_chk.set_active(true);
+
+    let btn_row = GtkBox::new(Orientation::Horizontal, 8);
+    btn_row.set_homogeneous(true);
+    let cancel_btn = Button::with_label("İptal");
+    cancel_btn.set_size_request(-1, 48);
+    let connect_btn = Button::with_label("Bağlan");
+    connect_btn.set_size_request(-1, 48);
+    if use_ricing {
+        cancel_btn.add_css_class("ricing-button");
+        connect_btn.add_css_class("ricing-accent");
+    }
+
+    {
+        let d = dlg.clone();
+        let e = pw_entry.clone();
+        cancel_btn.connect_clicked(move |_| {
+            e.set_text("");
+            d.close();
+        });
+    }
+    {
+        let d = dlg.clone();
+        let e = pw_entry.clone();
+        let sc = save_chk.clone();
+        let st = status_lbl.clone();
+        let nui = Rc::clone(&net_ui);
+        let ssid_c = ssid.clone();
+        let sec_c = security_label.clone();
+        connect_btn.connect_clicked(move |_| {
+            let pw = e.text().to_string();
+            e.set_text("");
+            if pw.is_empty() {
+                st.set_text("Parola boş olamaz");
+                return;
+            }
+            let save = sc.is_active();
+            d.close();
+            spawn_wifi_connect(
+                ssid_c.clone(),
+                Some(pw),
+                sec_c.clone(),
+                save,
+                st.clone(),
+                Rc::clone(&nui),
+            );
+        });
+    }
+
+    btn_row.append(&cancel_btn);
+    btn_row.append(&connect_btn);
+    box_v.append(&title);
+    box_v.append(&pw_entry);
+    box_v.append(&save_chk);
+    box_v.append(&btn_row);
+    dlg.set_child(Some(&box_v));
+    dlg.present();
 }
 
 fn build_ui(app: &Application) {
@@ -453,6 +583,7 @@ fn build_ui(app: &Application) {
         let list_box = scan_list.clone();
         let btn_c = scan_btn.clone();
         let net_ui_c = Rc::clone(&net_ui);
+        let app_scan_outer = app.clone();
         scan_btn.connect_clicked(move |_| {
             btn_c.set_sensitive(false);
             st_lbl.set_text("Taranıyor...");
@@ -464,6 +595,7 @@ fn build_ui(app: &Application) {
             let list_box2 = list_box.clone();
             let btn2 = btn_c.clone();
             let net_ui2 = Rc::clone(&net_ui_c);
+            let app_for_scan = app_scan_outer.clone();
             gtk4::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
                 match rx.try_recv() {
                     Ok(res) => {
@@ -480,10 +612,8 @@ fn build_ui(app: &Application) {
                                 for net in nets.into_iter().take(6) {
                                     let row = GtkBox::new(Orientation::Horizontal, 8);
                                     let lbl = Label::new(Some(&format!(
-                                        "{} ({}%{})",
-                                        net.ssid,
-                                        net.signal,
-                                        if net.secured { ", Korumalı" } else { "" }
+                                        "{} ({}% • {})",
+                                        net.ssid, net.signal, net.security_label
                                     )));
                                     lbl.set_xalign(0.0);
                                     lbl.set_hexpand(true);
@@ -504,38 +634,32 @@ fn build_ui(app: &Application) {
                                     }
                                     if !net.active {
                                         let ssid_c = net.ssid.clone();
+                                        let sec_c = net.security_label.clone();
+                                        let secured = net.secured;
                                         let st3 = st_lbl2.clone();
                                         let nui3 = Rc::clone(&net_ui2);
+                                        let app_c = app_for_scan.clone();
                                         cbtn.connect_clicked(move |_| {
-                                            st3.set_text(&format!("{ssid_c} bağlanılıyor..."));
-                                            let ssid_bg = ssid_c.clone();
-                                            let (ctx, crx) = std::sync::mpsc::channel();
-                                            std::thread::spawn(move || {
-                                                let _ = ctx.send(
-                                                    pardus_pure_core::system::connect_wifi_network(
-                                                        &ssid_bg, None,
-                                                    ),
+                                            let saved = has_saved_wifi_profile(&ssid_c);
+                                            if secured && !saved {
+                                                prompt_wifi_password_and_connect(
+                                                    &app_c,
+                                                    ssid_c.clone(),
+                                                    sec_c.clone(),
+                                                    use_ricing,
+                                                    st3.clone(),
+                                                    Rc::clone(&nui3),
                                                 );
-                                            });
-                                            let st4 = st3.clone();
-                                            let nui4 = Rc::clone(&nui3);
-                                            gtk4::glib::timeout_add_local(
-                                                std::time::Duration::from_millis(50),
-                                                move || match crx.try_recv() {
-                                                    Ok(Ok(())) => {
-                                                        st4.set_text("Bağlandı");
-                                                        trigger_net_refresh(&nui4);
-                                                        gtk4::glib::ControlFlow::Break
-                                                    }
-                                                    Ok(Err(err)) => {
-                                                        st4.set_text(&format!(
-                                                            "Bağlanılamadı: {err}"
-                                                        ));
-                                                        gtk4::glib::ControlFlow::Break
-                                                    }
-                                                    Err(_) => gtk4::glib::ControlFlow::Continue,
-                                                },
-                                            );
+                                            } else {
+                                                spawn_wifi_connect(
+                                                    ssid_c.clone(),
+                                                    None,
+                                                    sec_c.clone(),
+                                                    true,
+                                                    st3.clone(),
+                                                    Rc::clone(&nui3),
+                                                );
+                                            }
                                         });
                                     }
                                     row.append(&lbl);
@@ -676,33 +800,66 @@ fn build_ui(app: &Application) {
     vol_scale.set_value(f64::from(audio_vol_opt.unwrap_or(0)));
     vol_scale.set_sensitive(audio_vol_opt.is_some());
     vol_scale.set_draw_value(false);
-    vol_scale.connect_value_changed(|s| {
-        let _ = Command::new("pactl")
-            .args([
-                "set-sink-volume",
-                "@DEFAULT_SINK@",
-                &format!("{}%", s.value() as u8),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-    });
+    let last_vol_write = Rc::new(RefCell::new(Instant::now() - Duration::from_millis(100)));
+    {
+        let lw = Rc::clone(&last_vol_write);
+        let lbl_c = sink_status_lbl.clone();
+        vol_scale.connect_value_changed(move |s| {
+            let now = Instant::now();
+            if now.duration_since(*lw.borrow()) < Duration::from_millis(80) {
+                return;
+            }
+            *lw.borrow_mut() = now;
+            let target = s.value().round() as u8;
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(set_audio_volume_percent(target));
+            });
+            let lbl2 = lbl_c.clone();
+            gtk4::glib::timeout_add_local(Duration::from_millis(30), move || match rx.try_recv() {
+                Ok(Ok(actual)) => {
+                    lbl2.set_text(&format!("Ses: %{actual} (Doğrulandı)"));
+                    gtk4::glib::ControlFlow::Break
+                }
+                Ok(Err(err)) => {
+                    lbl2.set_text(&format!("Ses ayarlanamadı: {err}"));
+                    gtk4::glib::ControlFlow::Break
+                }
+                Err(_) => gtk4::glib::ControlFlow::Continue,
+            });
+        });
+    }
     vol_card.append(&vol_lbl);
     vol_card.append(&vol_scale);
     audio_page.append(&vol_card);
+    let mute_lbl_c = sink_status_lbl.clone();
     audio_page.append(&make_toggle_card(
         "Sessiz Mod",
         "Tüm ses çıkışlarını sustur",
         audio_muted,
         use_ricing,
         Some("ricing-status-info"),
-        |mute| {
-            let arg = if mute { "1" } else { "0" };
-            let _ = Command::new("pactl")
-                .args(["set-sink-mute", "@DEFAULT_SINK@", arg])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
+        move |mute| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(set_audio_mute(mute));
+            });
+            let lbl2 = mute_lbl_c.clone();
+            gtk4::glib::timeout_add_local(Duration::from_millis(30), move || match rx.try_recv() {
+                Ok(Ok(actual)) => {
+                    lbl2.set_text(if actual {
+                        "Sessiz mod açık (Doğrulandı)"
+                    } else {
+                        "Sessiz mod kapalı (Doğrulandı)"
+                    });
+                    gtk4::glib::ControlFlow::Break
+                }
+                Ok(Err(err)) => {
+                    lbl2.set_text(&format!("Sessiz mod hatası: {err}"));
+                    gtk4::glib::ControlFlow::Break
+                }
+                Err(_) => gtk4::glib::ControlFlow::Continue,
+            });
         },
     ));
     let audio_scroll = ScrolledWindow::new();

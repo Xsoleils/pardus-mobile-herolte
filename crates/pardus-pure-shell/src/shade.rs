@@ -8,8 +8,10 @@ use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use pardus_pure_core::apps::DOCK_APPS;
 use pardus_pure_core::system::{
-    get_brightness_percent, read_battery, request_radio_health_async, set_brightness_percent,
-    take_screenshot, toggle_bluetooth_async, toggle_wifi_async, RadioHealth,
+    get_brightness_percent, has_backlight_control, read_audio_summary, read_battery,
+    request_radio_health_async, set_audio_mute, set_audio_volume_percent,
+    set_brightness_percent_verified, take_screenshot, toggle_bluetooth_async, toggle_wifi_async,
+    RadioHealth,
 };
 
 use crate::{init_layer, logical_display_size, make_rgba_window, ShellState};
@@ -43,7 +45,16 @@ struct ShadeAsyncTarget {
     wifi_gen: Rc<Cell<u64>>,
     bt_gen: Rc<Cell<u64>>,
     btn_wifi: gtk::Button,
+    lbl_wifi: gtk::Label,
     btn_bt: gtk::Button,
+    br_scale: gtk::Scale,
+    lbl_br_pct: gtk::Label,
+    syncing_br: Rc<Cell<bool>>,
+    vol_scale: gtk::Scale,
+    btn_mute: gtk::Button,
+    lbl_vol_pct: gtk::Label,
+    syncing_vol: Rc<Cell<bool>>,
+    is_muted: Rc<Cell<bool>>,
     state: Rc<RefCell<ShellState>>,
 }
 
@@ -58,6 +69,13 @@ enum ShadeAsyncMsg {
         bt_gen_snap: u64,
         health: RadioHealth,
     },
+    BrightnessReadback {
+        pct: u8,
+    },
+    AudioSync {
+        vol_opt: Option<u8>,
+        muted: bool,
+    },
     WifiToggle {
         seq: u64,
         next: bool,
@@ -68,6 +86,19 @@ enum ShadeAsyncMsg {
         next: bool,
         res: Result<(), String>,
     },
+}
+
+fn format_wifi_tile_label(enabled: bool, ssid: &str) -> String {
+    if !enabled {
+        "Wi-Fi".to_string()
+    } else if ssid.is_empty() {
+        "Wi-Fi (Açık)".to_string()
+    } else if ssid.chars().count() > 11 {
+        let short: String = ssid.chars().take(10).collect();
+        format!("{short}…")
+    } else {
+        ssid.to_string()
+    }
 }
 
 fn dispatch_shade_async(msg: ShadeAsyncMsg) {
@@ -90,9 +121,19 @@ fn dispatch_shade_async(msg: ShadeAsyncMsg) {
                                 Ok(w) => {
                                     t.state.borrow_mut().wifi_on = *w;
                                     set_active_class(&t.btn_wifi, *w);
-                                    t.btn_wifi.set_tooltip_text(None);
+                                    let ssid = health.wifi_ssid.as_deref().unwrap_or("");
+                                    t.lbl_wifi.set_text(&format_wifi_tile_label(*w, ssid));
+                                    if *w && ssid.is_empty() {
+                                        t.btn_wifi
+                                            .set_tooltip_text(Some("Wi-Fi açık • Bağlı değil"));
+                                    } else if *w {
+                                        t.btn_wifi.set_tooltip_text(Some(ssid));
+                                    } else {
+                                        t.btn_wifi.set_tooltip_text(Some("Wi-Fi kapalı"));
+                                    }
                                 }
                                 Err(err_msg) => {
+                                    t.lbl_wifi.set_text("Wi-Fi");
                                     t.btn_wifi.set_tooltip_text(Some(err_msg.as_str()));
                                 }
                             }
@@ -111,14 +152,50 @@ fn dispatch_shade_async(msg: ShadeAsyncMsg) {
                         }
                     }
                 }
+                ShadeAsyncMsg::BrightnessReadback { pct } => {
+                    t.syncing_br.set(true);
+                    t.br_scale.set_value(f64::from(pct));
+                    t.lbl_br_pct.set_text(&format!("{pct}%"));
+                    t.syncing_br.set(false);
+                }
+                ShadeAsyncMsg::AudioSync { vol_opt, muted } => {
+                    t.is_muted.set(muted);
+                    set_active_class(&t.btn_mute, muted);
+                    match vol_opt {
+                        Some(v) => {
+                            t.vol_scale.set_sensitive(true);
+                            t.btn_mute.set_sensitive(true);
+                            t.syncing_vol.set(true);
+                            t.vol_scale.set_value(f64::from(v));
+                            let txt = if muted {
+                                "Sessiz".to_string()
+                            } else {
+                                format!("{v}%")
+                            };
+                            t.lbl_vol_pct.set_text(&txt);
+                            t.syncing_vol.set(false);
+                        }
+                        None => {
+                            t.vol_scale.set_sensitive(false);
+                            t.btn_mute.set_sensitive(false);
+                            t.lbl_vol_pct.set_text("Yok");
+                        }
+                    }
+                }
                 ShadeAsyncMsg::WifiToggle { seq, next, res } => {
                     if t.wifi_gen.get() == seq {
                         if let Err(err_msg) = res {
                             t.state.borrow_mut().wifi_on = !next;
                             set_active_class(&t.btn_wifi, !next);
+                            t.lbl_wifi.set_text(&format_wifi_tile_label(!next, ""));
                             t.btn_wifi.set_tooltip_text(Some(err_msg.as_str()));
                         } else {
-                            t.btn_wifi.set_tooltip_text(None);
+                            t.lbl_wifi.set_text(&format_wifi_tile_label(next, ""));
+                            t.btn_wifi.set_tooltip_text(Some(if next {
+                                "Wi-Fi açık • Bağlı değil"
+                            } else {
+                                "Wi-Fi kapalı"
+                            }));
                         }
                     }
                 }
@@ -138,7 +215,10 @@ fn dispatch_shade_async(msg: ShadeAsyncMsg) {
     });
 }
 
-fn make_qs_tile(icon_name: &str, label_text: &str) -> (gtk::Box, gtk::Button) {
+fn make_qs_tile_with_label(
+    icon_name: &str,
+    label_text: &str,
+) -> (gtk::Box, gtk::Button, gtk::Label) {
     let col = gtk::Box::new(gtk::Orientation::Vertical, 6);
     col.set_halign(gtk::Align::Center);
 
@@ -157,6 +237,11 @@ fn make_qs_tile(icon_name: &str, label_text: &str) -> (gtk::Box, gtk::Button) {
 
     col.pack_start(&btn, false, false, 0);
     col.pack_start(&lbl, false, false, 0);
+    (col, btn, lbl)
+}
+
+fn make_qs_tile(icon_name: &str, label_text: &str) -> (gtk::Box, gtk::Button) {
+    let (col, btn, _lbl) = make_qs_tile_with_label(icon_name, label_text);
     (col, btn)
 }
 
@@ -176,7 +261,8 @@ impl ShadeUi {
     }
 
     pub fn sync_state(&self, state: &Rc<RefCell<ShellState>>) {
-        let br = get_brightness_percent();
+        let has_bl = has_backlight_control();
+        let br = if has_bl { get_brightness_percent() } else { 0 };
         let (bat_pct, charging) = read_battery();
         let (cached_wifi, cached_bt, night) = {
             let s = state.borrow();
@@ -199,6 +285,10 @@ impl ShadeUi {
                 health,
             });
         });
+        std::thread::spawn(move || {
+            let (_sink, vol_opt, muted) = read_audio_summary();
+            dispatch_shade_async(ShadeAsyncMsg::AudioSync { vol_opt, muted });
+        });
 
         let now = glib::DateTime::now_local();
         if let Ok(dt) = now {
@@ -214,8 +304,14 @@ impl ShadeUi {
         self.lbl_hdr_bat.set_text(&bat_txt);
 
         self.syncing_br.set(true);
-        self.br_scale.set_value(f64::from(br));
-        self.lbl_br_pct.set_text(&format!("{br}%"));
+        self.br_scale.set_sensitive(has_bl);
+        if has_bl {
+            self.br_scale.set_value(f64::from(br));
+            self.lbl_br_pct.set_text(&format!("{br}%"));
+        } else {
+            self.br_scale.set_value(5.0);
+            self.lbl_br_pct.set_text("Yok");
+        }
         self.syncing_br.set(false);
     }
 
@@ -400,7 +496,7 @@ pub fn build_shade(
     lbl_br_pct.set_width_chars(4);
 
     let syncing_br = Rc::new(Cell::new(false));
-    let last_write = Rc::new(RefCell::new(Instant::now() - Duration::from_millis(100)));
+    let last_write = Rc::new(RefCell::new(Instant::now() - Duration::from_millis(120)));
 
     {
         let syncing = Rc::clone(&syncing_br);
@@ -409,21 +505,30 @@ pub fn build_shade(
         br_scale.connect_value_changed(move |s| {
             let v = s.value().round() as u8;
             pct_lbl.set_text(&format!("{v}%"));
-            if syncing.get() {
+            if syncing.get() || !has_backlight_control() {
                 return;
             }
             let now = Instant::now();
-            if now.duration_since(*lw.borrow()) >= Duration::from_millis(50) {
+            if now.duration_since(*lw.borrow()) >= Duration::from_millis(80) {
                 *lw.borrow_mut() = now;
-                set_brightness_percent(v);
+                std::thread::spawn(move || {
+                    let actual = set_brightness_percent_verified(v);
+                    dispatch_shade_async(ShadeAsyncMsg::BrightnessReadback { pct: actual });
+                });
             }
         });
     }
     {
         let lw = Rc::clone(&last_write);
         br_scale.connect_button_release_event(move |s, _| {
-            *lw.borrow_mut() = Instant::now();
-            set_brightness_percent(s.value().round() as u8);
+            if has_backlight_control() {
+                *lw.borrow_mut() = Instant::now();
+                let v = s.value().round() as u8;
+                std::thread::spawn(move || {
+                    let actual = set_brightness_percent_verified(v);
+                    dispatch_shade_async(ShadeAsyncMsg::BrightnessReadback { pct: actual });
+                });
+            }
             glib::Propagation::Proceed
         });
     }
@@ -431,6 +536,91 @@ pub fn build_shade(
     br_row.pack_start(&br_ic, false, false, 0);
     br_row.pack_start(&br_scale, true, true, 0);
     br_row.pack_end(&lbl_br_pct, false, false, 0);
+
+    // Volume slider + Mute button (shared PulseAudio 14.2-compatible adapter)
+    let vol_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let btn_mute = gtk::Button::new();
+    btn_mute.style_context().add_class("qs-circle");
+    btn_mute.set_size_request(48, 48);
+    let vol_ic = gtk::Image::from_icon_name(
+        Some("audio-volume-high-symbolic"),
+        gtk::IconSize::LargeToolbar,
+    );
+    vol_ic.set_pixel_size(20);
+    btn_mute.add(&vol_ic);
+
+    let vol_scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+    vol_scale.style_context().add_class("brightness-scale");
+    vol_scale.set_draw_value(false);
+    vol_scale.set_hexpand(true);
+    let lbl_vol_pct = gtk::Label::new(Some("..."));
+    lbl_vol_pct.style_context().add_class("qs-label");
+    lbl_vol_pct.set_width_chars(5);
+
+    let syncing_vol = Rc::new(Cell::new(false));
+    let is_muted = Rc::new(Cell::new(false));
+    let last_vol_write = Rc::new(RefCell::new(Instant::now() - Duration::from_millis(120)));
+
+    {
+        let syncing = Rc::clone(&syncing_vol);
+        let lw = Rc::clone(&last_vol_write);
+        let pct_lbl = lbl_vol_pct.clone();
+        vol_scale.connect_value_changed(move |s| {
+            let v = s.value().round() as u8;
+            pct_lbl.set_text(&format!("{v}%"));
+            if syncing.get() {
+                return;
+            }
+            let now = Instant::now();
+            if now.duration_since(*lw.borrow()) >= Duration::from_millis(80) {
+                *lw.borrow_mut() = now;
+                std::thread::spawn(move || {
+                    if let Ok(actual) = set_audio_volume_percent(v) {
+                        let (_, _, muted) = read_audio_summary();
+                        dispatch_shade_async(ShadeAsyncMsg::AudioSync {
+                            vol_opt: Some(actual),
+                            muted,
+                        });
+                    }
+                });
+            }
+        });
+    }
+    {
+        let lw = Rc::clone(&last_vol_write);
+        vol_scale.connect_button_release_event(move |s, _| {
+            *lw.borrow_mut() = Instant::now();
+            let v = s.value().round() as u8;
+            std::thread::spawn(move || {
+                if let Ok(actual) = set_audio_volume_percent(v) {
+                    let (_, _, muted) = read_audio_summary();
+                    dispatch_shade_async(ShadeAsyncMsg::AudioSync {
+                        vol_opt: Some(actual),
+                        muted,
+                    });
+                }
+            });
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let muted_c = Rc::clone(&is_muted);
+        btn_mute.connect_clicked(move |_| {
+            let next_mute = !muted_c.get();
+            std::thread::spawn(move || {
+                let _ = set_audio_mute(next_mute);
+                let (_, vol_opt, actual_mute) = read_audio_summary();
+                dispatch_shade_async(ShadeAsyncMsg::AudioSync {
+                    vol_opt,
+                    muted: actual_mute,
+                });
+            });
+        });
+    }
+
+    vol_row.pack_start(&btn_mute, false, false, 0);
+    vol_row.pack_start(&vol_scale, true, true, 0);
+    vol_row.pack_end(&lbl_vol_pct, false, false, 0);
 
     // Spacious 3x2 Circular Quick Settings Grid (symbolic icons ONLY here + top_win)
     let q_row1 = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -442,7 +632,8 @@ pub fn build_shade(
     let wifi_gen = Rc::new(Cell::new(0u64));
     let bt_gen = Rc::new(Cell::new(0u64));
 
-    let (wifi_col, btn_wifi) = make_qs_tile("network-wireless-symbolic", "Wi-Fi");
+    let (wifi_col, btn_wifi, lbl_wifi) =
+        make_qs_tile_with_label("network-wireless-symbolic", "Wi-Fi");
     {
         let st = Rc::clone(state);
         let wg = Rc::clone(&wifi_gen);
@@ -486,7 +677,16 @@ pub fn build_shade(
             wifi_gen: Rc::clone(&wifi_gen),
             bt_gen: Rc::clone(&bt_gen),
             btn_wifi: btn_wifi.clone(),
+            lbl_wifi: lbl_wifi.clone(),
             btn_bt: btn_bt.clone(),
+            br_scale: br_scale.clone(),
+            lbl_br_pct: lbl_br_pct.clone(),
+            syncing_br: Rc::clone(&syncing_br),
+            vol_scale: vol_scale.clone(),
+            btn_mute: btn_mute.clone(),
+            lbl_vol_pct: lbl_vol_pct.clone(),
+            syncing_vol: Rc::clone(&syncing_vol),
+            is_muted: Rc::clone(&is_muted),
             state: Rc::clone(state),
         });
     });
@@ -589,6 +789,7 @@ pub fn build_shade(
 
     panel_box.pack_start(&hdr_row, false, false, 0);
     panel_box.pack_start(&br_row, false, false, 0);
+    panel_box.pack_start(&vol_row, false, false, 0);
     panel_box.pack_start(&q_row1, false, false, 0);
     panel_box.pack_start(&q_row2, false, false, 0);
     panel_box.pack_start(&notif_card, false, false, 2);
