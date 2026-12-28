@@ -431,6 +431,24 @@ pub fn get_brightness_percent() -> u8 {
     }
 }
 
+/// Returns `true` if a writable hardware backlight sysfs node exists in `dir`.
+pub fn has_backlight_control_in(dir: &Path) -> bool {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.join("brightness").exists() && p.join("max_brightness").exists() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` if `/sys/class/backlight` exposes a hardware backlight node.
+pub fn has_backlight_control() -> bool {
+    has_backlight_control_in(Path::new("/sys/class/backlight"))
+}
+
 pub fn ensure_osk_running() {
     let running = Command::new("pgrep")
         .args(["-x", "squeekboard"])

@@ -436,11 +436,17 @@ fn build_ui(app: &Application) {
     if use_ricing {
         br_card.add_css_class("ricing-card");
     }
-    let br_lbl = Label::new(Some("Ekran Parlaklığı"));
+    let has_backlight = pardus_pure_core::system::has_backlight_control();
+    let br_lbl = Label::new(Some(if has_backlight {
+        "Ekran Parlaklığı"
+    } else {
+        "Ekran Parlaklığı (Donanım arka ışık yok)"
+    }));
     br_lbl.set_xalign(0.0);
     br_lbl.add_css_class("pure-card-title");
     let br_scale = Scale::with_range(Orientation::Horizontal, 5.0, 100.0, 5.0);
     br_scale.set_value(f64::from(get_brightness_percent()));
+    br_scale.set_sensitive(has_backlight);
     br_scale.set_draw_value(false);
     br_scale.connect_value_changed(|s| set_brightness_percent(s.value() as u8));
     br_card.append(&br_lbl);
