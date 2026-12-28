@@ -14,5 +14,6 @@
 - **Live QEMU boot & platform verification (`qemu-system-aarch64`, Sprint 3):**
   - Booted `debian13-arm64.qcow2` (`Debian GNU/Linux 13 (trixie)`, Linux `6.12.117+deb13-arm64`, `systemd 257.13-1~deb13u1`) to `multi-user.target` and `ttyAMA0` login.
   - Executed `pardus-pure-core` ARM64 unit test suite natively inside the live QEMU VM: **39 passed, 0 failed**.
-  - Installed `phoc 0.46.0-1`, `libgtk-3-0t64`, `libgtk-4-1`, `libgtk-layer-shell0`, `grim`; verified `ldd` (`0 not found`) for both `pardus-pure-shell` and `pardus-pure-settings`.
-  - Launched `WLR_BACKENDS=headless phoc` + `pardus-pure-shell` inside QEMU and captured `grim` (`qemu-shell.png`: clock, Turkish date, app labels, ricing dock, search pill rendered). Known minimal-image gap: `librsvg2-common` must be added for SVG icon/wallpaper rasterization, and `pardus-pure-settings` (GTK4) needs `GSK_RENDERER=cairo` or virgl in headless QEMU.
+  - Installed `phoc 0.46.0-1`, `libgtk-3-0t64`, `libgtk-4-1`, `libgtk-layer-shell0`, `librsvg2-common`, `grim`; verified `ldd` (`0 not found`) for both `pardus-pure-shell` and `pardus-pure-settings`.
+  - Launched `WLR_BACKENDS=headless phoc` + `pardus-pure-shell` (`26b1b8d6...`) + `GSK_RENDERER=cairo pardus-pure-settings` (`ecdb3276...`) inside QEMU and verified both `grim` screenshots (`qemu-shell-v2.png` with full SVG wallpaper + 16 icons, and `qemu-settings-v2.png` showing `pardus-pure-settings` on top via `HomeLayerPolicy`).
+  - Remaining honest platform gap: `pardus-pure-settings` still displays a hardcoded `10.15.19.82 / 24` USB RNDIS label (to be replaced with real interface/device-profile detection).
