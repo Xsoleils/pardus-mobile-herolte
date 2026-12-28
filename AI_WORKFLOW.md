@@ -21,7 +21,7 @@ States: `QUEUED` -> `RUNNING` -> `REVIEW_REQUIRED` -> `COMPLETED` (or `BLOCKED_W
 ## 4. Safety & Work Rules
 1. If a task requires physical presence (e.g., tapping the lock screen or entering a live Wi-Fi password), mark it `BLOCKED_WAITING_FOR_USER`, preserve state/evidence, and switch to the next unblocked task.
 2. **Permitted autonomously:** Read-only code/device inspection, `cargo fmt`/`clippy`/`test`, ARM64 cross-builds, documentation updates, and QEMU verification.
-3. **Requires GPT review gate:** `git commit` and `git push` on `main` (with exact diff, test outputs, and `git status --short`), and any non-read-only hardware probe (e.g., UART/rfkill/HCI commands).
+3. **Requires GPT review gate:** `git commit` and `git push` on `main` (with exact diff, test outputs, and `git status --short`), and any non-read-only hardware probe (e.g., UART/rfkill/HCI commands). *(Process note: docs commit `56c7e89` was pushed prior to GPT review; all subsequent `main` commits/pushes must pass GPT review first.)*
 4. **Hard Forbidden (`AGENTS.md`):** Modifying `backups/`, writing `/dev/sda6` (`RECOVERY`), flashing `/dev/sda5` (`BOOT`) or `PARAM` without explicit per-turn approval, force-pushing, rebasing/rewriting history, or fabricating test/hardware results.
 
 ## 5. Standard Report Format

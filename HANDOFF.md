@@ -1,8 +1,8 @@
 # Pardus Mobile — Engineering Handoff
 
-> **Baseline `HEAD`:** `d5191e2` (`main` == `origin/main`)
+> **Current `main` HEAD:** `56c7e89` *(dokümantasyon güncellemesi; **Sprint 10 teknik kod tabanı:** `d5191e2`)*
 > **Platform Vision:** Modüler, donanım uyarlama katmanına sahip Pardus mobil işletim sistemi platformu
-> **First Physical Reference Device:** Samsung Galaxy S7 (`SM-G930F` / `herolte`, Exynos 8890, Linux `3.18.140`, Halium 11, Pardus 23 `arm64`)
+> **First Physical Reference Device:** Samsung Galaxy S7 (`SM-G930F` / `herolte`, Exynos 8890, Linux `3.18.140`, Halium 11, Pardus 23 `arm64`, `phoc 0.28.0`)
 > **Virtual Verification Target:** QEMU ARM64 `virt` (`debian13-arm64.qcow2`, Linux `6.12.117+deb13-arm64`, `phoc 0.46.0`, `GTK 4.18.6`) — *yalnızca sanal doğrulama; ikinci fiziksel cihaz kanıtı değildir.*
 
 ---
@@ -28,7 +28,7 @@
   - Canlı S7 ses/mute doğrulaması: `INIT_VOL=55 INIT_MUTE=hayır -> SET_40_READBACK=40 SET_MUTE1_READBACK=evet -> RESTORED_VOL=55 RESTORED_MUTE=hayır`.
   - QEMU Debian 13 tam doğrulama: `VERIFY_PLATFORM_FULL_OK=1` (`44/44` core testi QEMU içinde geçti).
 - **Sprint 10 (`d5191e2`):**
-  - `org.freedesktop.NetworkManager` `PropertiesChanged` + `NameOwnerChanged` olay tabanlı senkronizasyon (`bus.rs` + `system.rs` + `Settings` + `Shade`), tekrar eden durumların filtrelenmesi (deduplication) ve bağlantı kopmasında yeniden okuma (`130/130` Rust testi, `clippy -D warnings` 0 uyarı, `VERIFY_PLATFORM_QUICK_OK=1`).
+  - `org.freedesktop.NetworkManager` `PropertiesChanged` + `NameOwnerChanged` olay tabanlı senkronizasyon (`bus.rs` + `system.rs` + `Settings` + `Shade`), tekrar eden durumların filtrelenmesi (deduplication) ve bağlantı kopmasında yeniden okuma (`d5191e2`: `cargo test --workspace --features zbus-backend` ile `130/130` Rust testi, `clippy -D warnings` 0 uyarı, `VERIFY_PLATFORM_QUICK_OK=1`).
   - Canlı S7 üzerinde `nmcli radio wifi off/on` sırasında `dbus-monitor` ile `PropertiesChanged` sinyalleri doğrulandı (`s7-settings-s10.png`).
   - Canlı QEMU Debian 13 `phoc` (`wayland-0`, `HEADLESS-1` `360x640@60Hz`) oturumunda `qemu-home-s10.png` ve `qemu-settings-s10.png` yakalanarak sahte donanım üretilmediği (`Bağlı değil / Kullanılamıyor`) doğrulandı.
 
