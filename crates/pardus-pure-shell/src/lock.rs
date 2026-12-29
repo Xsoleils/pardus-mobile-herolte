@@ -363,55 +363,30 @@ pub fn build_lock(state: &Rc<RefCell<ShellState>>) -> LockUi {
                     btn_back_p.set_sensitive(true);
                     entry_p.set_sensitive(true);
 
-                    if epoch_p.get() != epoch {
+                    if is_stale_auth_epoch(epoch, epoch_p.get()) {
                         return glib::ControlFlow::Break;
                     }
 
                     eprintln!("[lock] pam_outcome={outcome:?}");
                     let decision = ctrl_p.borrow_mut().apply_outcome(outcome, Instant::now());
+                    let action = resolve_unlock_ui_action(&decision);
                     match decision {
                         UnlockDecision::Unlocked => {
                             eprintln!("[lock] decision=Unlocked hiding_lock_win");
                             entry_p.set_text("");
-                            set_status_message(&lbl_p, "Devam etmek için parolanızı girin", false);
-                            set_osk_visible(false);
+                            set_status_message(&lbl_p, &action.status_msg, action.is_error);
+                            if action.hide_osk {
+                                set_osk_visible(false);
+                            }
                             st_p.borrow_mut().lock_visible = false;
                             win_p.set_keyboard_mode(KeyboardMode::None);
                             win_p.hide();
                         }
-                        UnlockDecision::Denied {
-                            outcome,
-                            cooldown_secs,
-                        } => {
-                            let msg = match outcome {
-                                AuthOutcome::InvalidCredentials => {
-                                    if cooldown_secs > 0 {
-                                        format!("Hatalı parola. {cooldown_secs} sn bekleyin.")
-                                    } else {
-                                        "Hatalı parola. Tekrar deneyin.".to_string()
-                                    }
-                                }
-                                AuthOutcome::EmptyCredentials => {
-                                    "Parola boş bırakılamaz.".to_string()
-                                }
-                                AuthOutcome::PamUnavailable(err) => {
-                                    format!("Kimlik doğrulama servisi kullanılamıyor: {err}")
-                                }
-                                AuthOutcome::ServiceError(err) => {
-                                    format!("Kimlik doğrulama hatası: {err}")
-                                }
-                                AuthOutcome::Authenticated => String::new(),
-                            };
-                            set_status_message(&lbl_p, &msg, true);
-                            entry_p.grab_focus();
-                        }
-                        UnlockDecision::RateLimited { remaining_secs } => {
-                            set_status_message(
-                                &lbl_p,
-                                &format!("Çok fazla hatalı deneme. {remaining_secs} sn bekleyin."),
-                                true,
-                            );
-                            entry_p.grab_focus();
+                        UnlockDecision::Denied { .. } | UnlockDecision::RateLimited { .. } => {
+                            set_status_message(&lbl_p, &action.status_msg, action.is_error);
+                            if action.focus_entry {
+                                entry_p.grab_focus();
+                            }
                         }
                     }
                     glib::ControlFlow::Break
@@ -583,5 +558,106 @@ pub fn build_lock(state: &Rc<RefCell<ShellState>>) -> LockUi {
         auth_in_flight,
         lock_epoch,
         controller,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockUiAction {
+    pub hide_osk: bool,
+    pub focus_entry: bool,
+    pub is_error: bool,
+    pub status_msg: String,
+}
+
+pub fn is_stale_auth_epoch(submitted_epoch: u64, current_epoch: u64) -> bool {
+    current_epoch != submitted_epoch
+}
+
+pub fn resolve_unlock_ui_action(decision: &UnlockDecision) -> LockUiAction {
+    match decision {
+        UnlockDecision::Unlocked => LockUiAction {
+            hide_osk: true,
+            focus_entry: false,
+            is_error: false,
+            status_msg: "Devam etmek için parolanızı girin".to_string(),
+        },
+        UnlockDecision::Denied {
+            outcome,
+            cooldown_secs,
+        } => {
+            let status_msg = match outcome {
+                AuthOutcome::InvalidCredentials => {
+                    if *cooldown_secs > 0 {
+                        format!("Hatalı parola. {cooldown_secs} sn bekleyin.")
+                    } else {
+                        "Hatalı parola. Tekrar deneyin.".to_string()
+                    }
+                }
+                AuthOutcome::EmptyCredentials => "Parola boş bırakılamaz.".to_string(),
+                AuthOutcome::PamUnavailable(err) => {
+                    format!("Kimlik doğrulama servisi kullanılamıyor: {err}")
+                }
+                AuthOutcome::ServiceError(err) => {
+                    format!("Kimlik doğrulama hatası: {err}")
+                }
+                AuthOutcome::Authenticated => String::new(),
+            };
+            LockUiAction {
+                hide_osk: false,
+                focus_entry: true,
+                is_error: true,
+                status_msg,
+            }
+        }
+        UnlockDecision::RateLimited { remaining_secs } => LockUiAction {
+            hide_osk: false,
+            focus_entry: true,
+            is_error: true,
+            status_msg: format!("Çok fazla hatalı deneme. {remaining_secs} sn bekleyin."),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_stale_auth_epoch, resolve_unlock_ui_action};
+    use pardus_pure_core::auth::{AuthOutcome, UnlockDecision};
+
+    #[test]
+    fn stale_auth_epoch_rejects_mismatched_generations() {
+        assert!(!is_stale_auth_epoch(3, 3));
+        assert!(is_stale_auth_epoch(2, 3));
+    }
+
+    #[test]
+    fn unlock_ui_action_preserves_osk_and_error_state_across_decisions() {
+        let unlocked = resolve_unlock_ui_action(&UnlockDecision::Unlocked);
+        assert!(unlocked.hide_osk);
+        assert!(!unlocked.focus_entry);
+        assert!(!unlocked.is_error);
+
+        let empty = resolve_unlock_ui_action(&UnlockDecision::Denied {
+            outcome: AuthOutcome::EmptyCredentials,
+            cooldown_secs: 0,
+        });
+        assert!(!empty.hide_osk);
+        assert!(empty.focus_entry);
+        assert!(empty.is_error);
+        assert_eq!(empty.status_msg, "Parola boş bırakılamaz.");
+
+        let invalid = resolve_unlock_ui_action(&UnlockDecision::Denied {
+            outcome: AuthOutcome::InvalidCredentials,
+            cooldown_secs: 0,
+        });
+        assert!(!invalid.hide_osk);
+        assert!(invalid.focus_entry);
+        assert!(invalid.is_error);
+        assert_eq!(invalid.status_msg, "Hatalı parola. Tekrar deneyin.");
+
+        let limited = resolve_unlock_ui_action(&UnlockDecision::RateLimited { remaining_secs: 15 });
+        assert!(!limited.hide_osk);
+        assert!(limited.focus_entry);
+        assert!(limited.is_error);
+        assert!(limited.status_msg.contains("15 sn"));
     }
 }
