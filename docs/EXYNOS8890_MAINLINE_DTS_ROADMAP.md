@@ -6,7 +6,7 @@
 
 ## 1. Reproducible Upstream Build Check (Verified in Lab)
 
-In the local upstream Linux tree (`/home/gemini/linux-mainline-lab/linux`, commit `93204efc9`):
+In the local upstream Linux tree (`/home/gemini/linux-mainline-lab/linux`, `7.4-rc7`, commit `93204efc930bd7e1d6c4ac323e77b7d1bd856023`, `IS_SHALLOW=true`):
 - `arch/arm64/boot/dts/exynos/exynos8890*`: **Not present in upstream**.
 - Closest upstream Exynos reference DTBs compiled cleanly under `ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig`:
   - `exynos/exynos5433-tm2.dtb` (`79K`)
@@ -23,8 +23,8 @@ In the local upstream Linux tree (`/home/gemini/linux-mainline-lab/linux`, commi
    - `cpus` (`4x Exynos M1` + `4x Cortex-A53` big.LITTLE, PSCI `arm,psci-0.2` / `arm,psci-1.0`)
    - `gic@11001000` (`arm,gic-400` / GICv2) & `timer` (`arm,armv8-timer`)
    - `cmu` / clock controller (`samsung,exynos8890-cmu-*` — **missing in upstream**, must be authored against Exynos 8890 TRM / `3.18.140` `clk-exynos8890.c`)
-   - `pinctrl` (`pinctrl_alive`, `pinctrl_peris`, `pinctrl_fsys0/1`, `pinctrl_nfc`, `pinctrl_top`)
-   - `serial@14c20000` / `uart2` (`samsung,exynos5433-uart` / `s3c6400`)
+   - `pinctrl` (`samsung,exynos8890-pinctrl` — **ALREADY UPSTREAM** in `drivers/pinctrl/samsung/pinctrl-samsung.c:1500` and `pinctrl-exynos-arm64.c:1620-1722` covering all 11 banks: `ALIVE`, `AUD`, `CCORE`, `ESE`, `FP`, `FSYS0`, `FSYS1`, `NFC`, `PERIC0`, `PERIC1`, `TOUCH`)
+   - `serial@14c20000` / `uart1` (`samsung,exynos5433-uart` / `drivers/tty/serial/samsung_tty.c` — reusable once CMU clocks + `pinctrl` are wired in DTS)
 2. **Storage & Peripherals:**
    - `ufs@155a0000` (`samsung,exynos8890-ufs`, `ufs-phy`) — primary internal storage (`UFS 2.0`)
    - `dwmmc2@15740000` (`microSD` slot)
