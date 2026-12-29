@@ -1,7 +1,6 @@
 # Pardus Mobile — Engineering Handoff
 
-> **Current implementation HEAD:** `468e4ae` *(Sprint 16 tamamlandı; **Sprint 10 uygulama kod tabanı:** `d5191e2`)*
-> **Current `main` HEAD:** `468e4ae` *(Sprint 16 Öncelik 4 `shade.rs`)*
+> **Current code HEAD:** `a682a45` *(Sprint 17 Aşama 2; **Sprint 10 uygulama kod tabanı:** `d5191e2`)*
 > **Platform Vision:** Modüler, donanım uyarlama katmanına sahip Pardus mobil işletim sistemi platformu
 > **First Physical Reference Device:** Samsung Galaxy S7 (`SM-G930F` / `herolte`, Exynos 8890, Linux `3.18.140`, Halium 11, Pardus 23 `arm64`, `phoc 0.28.0`)
 > **Virtual Verification Target:** QEMU ARM64 `virt` (`debian13-arm64.qcow2`, Linux `6.12.117+deb13-arm64`, `phoc 0.46.0`, `GTK 4.18.6`) — *yalnızca sanal doğrulama; ikinci fiziksel cihaz kanıtı değildir.*
@@ -65,6 +64,10 @@
   - **S7 Ön Kontrol & Geri Alınabilir Parlaklık Testi:** `pardus@192.168.1.18` üzerinden bağlanıldı; `/usr/bin/pardus-pure-settings` yedeklendi (`/tmp/pardus-pure-settings.bak`, `c0f82511...`) ve `88faf31` (`488d6cde...`) deploy edildi. `/sys/class/backlight/panel/brightness` `365 -> 182 -> 365` olarak doğrulandı ve geri yüklendi; SSH üzerinden `pactl` `SINK=none` döndü (ses testi yapılmadı). Diğer fiziksel donanım testleri (ses, Wi-Fi, Bluetooth, modem) doğrulanmamıştır ve ayrı onay gerektirir.
   - **Shade Donanım Durum Modeli (`0c774c0`, `crates/pardus-pure-shell/src/shade.rs`):** `format_shade_brightness_label()` ve `format_shade_volume_label()` eklendi; `None`/`false` durumlarında `"Yok"` yerine `"Kullanılamıyor"` kullanıldı (`102/102` workspace testi, `VERIFY_PLATFORM_UI_SMOKE_OK=1`, `.dev-factory-logs/ui-smoke/20261229T183738Z-770/shade.png`).
   - **Settings Kontrastı & Shade Toggle Rollback (`468e4ae`):** `design-tokens.json` içinde ölçülen 6 metin/arka plan eşleşmesi WCAG AA (`>= 4.5:1`, en düşük `5.14:1`) geçtiği için token değiştirilmedi. `shade.rs` içinde `resolve_toggle_outcome()` saf yardımcısı `WifiToggle`/`BtToggle` kollarına bağlandı (`103/103` workspace testi, `VERIFY_PLATFORM_UI_SMOKE_OK=1`). *Sınırlılık:* Birim testi saf karar fonksiyonunu doğrular; canlı GTK/D-Bus tıklama testi S7 gerektirir.
+- **Sprint 17 Aşama 2 (`a682a45`):**
+  - **Wi-Fi Tarama Dayanıklılığı (`crates/pardus-pure-core/src/system.rs`, `crates/pardus-pure-settings/src/main.rs`):** `run_command_with_timeout()` (`#[cfg(unix)]` `process_group(0)` + `SIGKILL -pgid` + `ESRCH` ayrımı + eşzamanlı `stdout`/`stderr` reader thread'leri + `12s` `nmcli` timeout) ve `settings/main.rs` içinde `ScanInFlightGuard` (RAII `Drop`) + `scan_gen` + `15s` UI polling timeout eklendi.
+  - **Doğrulama Çıktıları (`a682a45`):** `cargo fmt --check`, `cargo clippy --workspace --all-targets --features zbus-backend -- -D warnings`, `cargo test --workspace --features zbus-backend` (`106/106`) ve `bash scripts/verify_platform.sh --ui-smoke` (`VERIFY_PLATFORM_UI_SMOKE_OK=1`, `QEMU_POWEROFF_CLEAN`) geçti.
+  - **Host PNG Kanıtları (`.dev-factory-logs/ui-smoke/20261229T195416Z-445/`):** `home.png` (`34079` B, `25a203a28b7487f4ff5f04dde3ffa4f61e053d95b367928fab9f2165fc37c601`), `shade.png` (`36999` B, `efa419457f62b852f5a7f52bac52e800b2a9372bff746685a7990a97754a58af`), `settings.png` (`35432` B, `dfb6c6bcc385f44841a75e11c98c0dfee99a23fbacf7d59af8be36ffa0cad5f6`). *Sınırlılık:* QEMU `virt` üzerinde gerçek `nmcli` Wi-Fi taraması/S7 donanımı doğrulanmış sayılmaz.
 
 ---
 
