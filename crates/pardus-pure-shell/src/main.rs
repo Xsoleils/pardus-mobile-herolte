@@ -260,7 +260,7 @@ fn main() {
         lock_cb,
         &state,
     ));
-    if std::env::var("PARDUS_PURE_OPEN_SHADE").as_deref() == Ok("1") {
+    if shade::should_open_shade_for_smoke(std::env::var("PARDUS_PURE_OPEN_SHADE").ok().as_deref()) {
         shade_ui.open_for_smoke(&state);
     }
     {

@@ -450,6 +450,25 @@ impl ShadeUi {
     }
 }
 
+/// Pure env-gate predicate for `PARDUS_PURE_OPEN_SHADE`: only `"1"` enables smoke mode.
+pub fn should_open_shade_for_smoke(val: Option<&str>) -> bool {
+    matches!(val, Some("1"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_open_shade_for_smoke;
+
+    #[test]
+    fn open_shade_for_smoke_only_enables_on_exact_1() {
+        assert!(should_open_shade_for_smoke(Some("1")));
+        assert!(!should_open_shade_for_smoke(Some("0")));
+        assert!(!should_open_shade_for_smoke(Some("")));
+        assert!(!should_open_shade_for_smoke(Some("true")));
+        assert!(!should_open_shade_for_smoke(None));
+    }
+}
+
 pub fn build_shade(
     night_win: &gtk::Window,
     home_win: &gtk::Window,

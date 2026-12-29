@@ -193,3 +193,34 @@ fn gate2_shade_settings_tile_lowers_home_layer_before_launch() {
         "shade.rs btn_settings must lower home_win to Layer::Bottom before launching Ayarlar"
     );
 }
+
+/// Static source-contract guard (NOT runtime GTK/Wayland proof; live rendering is
+/// verified separately by `verify_platform.sh --ui-smoke`).
+#[test]
+fn gate2_open_for_smoke_source_contract_is_explicitly_gated_and_ordered() {
+    let main_src = fs::read_to_string(shell_src_dir().join("main.rs"))
+        .expect("Failed to read crates/pardus-pure-shell/src/main.rs");
+    assert!(
+        main_src.contains("should_open_shade_for_smoke"),
+        "main.rs must gate open_for_smoke() through should_open_shade_for_smoke"
+    );
+
+    let shade_src = fs::read_to_string(shell_src_dir().join("shade.rs"))
+        .expect("Failed to read crates/pardus-pure-shell/src/shade.rs");
+    let fn_start = shade_src
+        .find("pub fn open_for_smoke")
+        .expect("shade.rs missing open_for_smoke");
+    let fn_block = &shade_src[fn_start..fn_start + 450.min(shade_src.len() - fn_start)];
+    for token in [
+        "self.cancel_anim()",
+        "self.sync_state(state)",
+        "SHADE_OPEN_Y",
+        "shade_visible = true",
+        "self.win.show_all()",
+    ] {
+        assert!(
+            fn_block.contains(token),
+            "open_for_smoke() missing `{token}` in source contract"
+        );
+    }
+}
