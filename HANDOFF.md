@@ -1,7 +1,7 @@
 # Pardus Mobile — Engineering Handoff
 
-> **Current implementation HEAD:** `88faf31` *(Sprint 13 Görev 1–5; **Sprint 10 uygulama kod tabanı:** `d5191e2`)*
-> **Current `main` HEAD:** `dbdf9b7` *(Sprint 15 QEMU UI Smoke & SSH host-key sabitleme)*
+> **Current implementation HEAD:** `0c774c0` *(Sprint 16 Öncelik 2; **Sprint 10 uygulama kod tabanı:** `d5191e2`)*
+> **Current `main` HEAD:** `0c774c0` *(Sprint 16 Öncelik 2 `shade.rs`)*
 > **Platform Vision:** Modüler, donanım uyarlama katmanına sahip Pardus mobil işletim sistemi platformu
 > **First Physical Reference Device:** Samsung Galaxy S7 (`SM-G930F` / `herolte`, Exynos 8890, Linux `3.18.140`, Halium 11, Pardus 23 `arm64`, `phoc 0.28.0`)
 > **Virtual Verification Target:** QEMU ARM64 `virt` (`debian13-arm64.qcow2`, Linux `6.12.117+deb13-arm64`, `phoc 0.46.0`, `GTK 4.18.6`) — *yalnızca sanal doğrulama; ikinci fiziksel cihaz kanıtı değildir.*
@@ -60,7 +60,10 @@
     - `home.png` (`32961` B, `528d1e08597f3bb803e292b9e402fedaa614b3a57af9ec0cdd9a2bb94e7de157`)
     - `shade.png` (`35338` B, `5fedfc81f02e9305eb09d5a7b09d4ec4f33e63bdc9425d3d828abe5c47aa5a9e`)
     - `settings.png` (`35295` B, `29760acaea1d7953d31c4b5057c013cd7bd9852f2c87c782f281b916fbf06164`)
-  - **Görsel İnceleme (Gemini):** `home.png`, `shade.png` ve `settings.png` Matte Slate & Rose temasıyla düzgün çizilmiş olarak gözlendi (bağımsız GPT görsel incelemesi henüz yapılmadı). *Sınırlılık & S7:* QEMU `virt` gerçek Wi-Fi, Bluetooth, ses, parlaklık veya fiziksel donanım doğrulaması değildir; fiziksel S7 bu sprintte kullanılmadı ve hâlâ `BLOCKED`.
+  - **Görsel İnceleme (Gemini):** `home.png`, `shade.png` ve `settings.png` Matte Slate & Rose temasıyla düzgün çizilmiş olarak gözlendi (bağımsız GPT görsel incelemesi henüz yapılmadı). *Sınırlılık & S7:* QEMU `virt` gerçek Wi-Fi, Bluetooth, ses, parlaklık veya fiziksel donanım doğrulaması değildir; fiziksel S7 bu sprint sırasında `BLOCKED` idi (Sprint 16'da SSH erişimi yeniden sağlandı).
+- **Sprint 16 (`0c774c0`):**
+  - **S7 Ön Kontrol & Geri Alınabilir Parlaklık Testi:** `pardus@192.168.1.18` üzerinden bağlanıldı; `/usr/bin/pardus-pure-settings` yedeklendi (`/tmp/pardus-pure-settings.bak`, `c0f82511...`) ve `88faf31` (`488d6cde...`) deploy edildi. `/sys/class/backlight/panel/brightness` `365 -> 182 -> 365` olarak doğrulandı ve geri yüklendi; SSH üzerinden `pactl` `SINK=none` döndü (ses testi yapılmadı). Diğer fiziksel donanım testleri (ses, Wi-Fi, Bluetooth, modem) doğrulanmamıştır ve ayrı onay gerektirir.
+  - **Shade Donanım Durum Modeli (`0c774c0`, `crates/pardus-pure-shell/src/shade.rs`):** `format_shade_brightness_label()` ve `format_shade_volume_label()` eklendi; `None`/`false` durumlarında `"Yok"` yerine `"Kullanılamıyor"` kullanıldı (`102/102` workspace testi, `VERIFY_PLATFORM_UI_SMOKE_OK=1`, `.dev-factory-logs/ui-smoke/20261229T183738Z-770/shade.png`).
 
 ---
 
