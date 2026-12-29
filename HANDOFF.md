@@ -1,6 +1,6 @@
 # Pardus Mobile — Engineering Handoff
 
-> **Current `main` HEAD:** `a713f4d` *(Sprint 11 tamamlandı; **Sprint 10 uygulama kod tabanı:** `d5191e2`)*
+> **Current `main` HEAD:** `703aca5` *(Sprint 12 Görev 2–3 tamamlandı; **Sprint 10 uygulama kod tabanı:** `d5191e2`)*
 > **Platform Vision:** Modüler, donanım uyarlama katmanına sahip Pardus mobil işletim sistemi platformu
 > **First Physical Reference Device:** Samsung Galaxy S7 (`SM-G930F` / `herolte`, Exynos 8890, Linux `3.18.140`, Halium 11, Pardus 23 `arm64`, `phoc 0.28.0`)
 > **Virtual Verification Target:** QEMU ARM64 `virt` (`debian13-arm64.qcow2`, Linux `6.12.117+deb13-arm64`, `phoc 0.46.0`, `GTK 4.18.6`) — *yalnızca sanal doğrulama; ikinci fiziksel cihaz kanıtı değildir.*
@@ -35,6 +35,10 @@
   - **UI Smoke (`bbf028d`):** `scripts/verify_platform.sh --ui-smoke`, `PARDUS_PURE_OPEN_SHADE=1` ve `ShadeUi::open_for_smoke()` eklendi. QEMU Debian 13 içinde canlı `phoc` (`WLR_BACKENDS=headless`, `WLR_RENDERER=pixman`) ile 3 ayrı oturumda `qemu-home-ui.png` (`34.439 B`), `qemu-shade-ui.png` (`35.975 B`, görsel olarak `Hızlı Ayarlar`, parlaklık `Yok`, ses `Yok`, `Wi-Fi (Açık)` doğrulandı) ve `qemu-settings-ui.png` (`35.453 B`) üretildi (`VERIFY_PLATFORM_UI_SMOKE_OK=1`). *Sınırlılık:* Bu smoke testi yalnızca ikililerin çökmeden render edildiğini doğrular; dokunmatik etkileşimi test etmez. `--full` regresyonu olmadığı `VERIFY_PLATFORM_FULL_OK=1` (`44/44` core testi) ile doğrulandı.
   - **Mainline Exynos 8890 (`2fbfd53`):** `docs/EXYNOS8890_MAINLINE_DTS_ROADMAP.md` güncellendi; upstream Linux `7.4-rc7` (`93204efc930bd7e1d6c4ac323e77b7d1bd856023`, `IS_SHALLOW=true`) içinde `samsung,exynos8890-pinctrl` (`pinctrl-samsung.c:1500`) ve 11 pin bankasının (`pinctrl-exynos-arm64.c:1620-1745`) zaten mevcut olduğu doğrulandı; `exynos8890` DTS ve `clk-exynos8890` CMU sürücüsü hâlâ eksiktir (`OPEN`).
   - **BCM4359 Kontrollü Probe Planı (`a713f4d`):** `docs/BCM4359_CONTROLLED_PROBE_PLAN.md` eklendi (`WAITING_FOR_APPROVAL` — fiziksel S7 üzerinde **henüz çalıştırılmadı**). `safe_close_tty()`'nin yalnızca host UART `termios`'u geri yüklediği, kontrolcü baudrate'ini sıfırlamadığı açıkça belgelendi.
+- **Sprint 12 (`94de996`, `703aca5`):**
+  - **Shade Smoke Regresyon Testleri (`94de996`):** `should_open_shade_for_smoke()` saf fonksiyonu (`Some("1")` -> `true`, `Some("0")`/`""`/`"true"`/`None` -> `false`) ve `gate2_open_for_smoke_source_contract_is_explicitly_gated_and_ordered` statik kaynak-kontrat koruması eklendi.
+  - **NM D-Bus & SSID Regresyon Testleri (`703aca5`):** `bus.rs` içinde `radio_subscribers_receive_ssid_only_changes_and_nm_name_owner_changed` eklendi (`wifi_enabled=true` sabitken SSID-only `"" -> "PardusWiFi" -> "OfficeNet"`, duplicate engelleme ve `org.freedesktop.NetworkManager` `NameOwnerChanged` sonrası taze durum push'u).
+  - **Doğrulama & Sınır:** `cargo test --workspace --features zbus-backend` ile `89/89` test geçti (`59 + 8 + 12 + 4 + 3 + 2 + 1`). *Sınırlılık:* Bu testler mock, saf fonksiyon ve statik kaynak-kontrat düzeyindedir; gerçek S7 D-Bus/GTK davranışını kanıtlamaz.
 
 ---
 
