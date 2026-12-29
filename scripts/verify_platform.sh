@@ -79,6 +79,7 @@ qemu-system-aarch64 \
   -initrd "$QEMU_OUT_DIR/initrd-arm64.img" \
   -append "console=ttyAMA0 root=/dev/vda rw systemd.unit=multi-user.target" \
   -drive "if=none,id=hd0,format=qcow2,file=${QEMU_OUT_DIR}/debian13-arm64.qcow2" \
+  -snapshot \
   -device "virtio-blk-pci,drive=hd0" \
   -netdev "user,id=net0,hostfwd=tcp::2222-:22" \
   -device "virtio-net-pci,netdev=net0" \
@@ -117,6 +118,7 @@ qemu-system-aarch64 \
   -initrd "$QEMU_OUT_DIR/initrd-arm64.img" \
   -append "console=ttyAMA0 root=/dev/vda rw systemd.unit=multi-user.target" \
   -drive "if=none,id=hd0,format=qcow2,file=${QEMU_OUT_DIR}/debian13-arm64.qcow2" \
+  -snapshot \
   -device "virtio-blk-pci,drive=hd0" \
   -device "virtio-gpu-pci" \
   -netdev "user,id=net0,hostfwd=tcp::2222-:22" \
