@@ -1,6 +1,6 @@
 # Pardus Mobile — Engineering Handoff
 
-> **Current `main` HEAD:** `5f60697` *(Sprint 13 Görev 1 tamamlandı; **Sprint 10 uygulama kod tabanı:** `d5191e2`)*
+> **Current implementation HEAD:** `88faf31` *(Sprint 13 Görev 1–5 tamamlandı; **Sprint 10 uygulama kod tabanı:** `d5191e2`)*
 > **Platform Vision:** Modüler, donanım uyarlama katmanına sahip Pardus mobil işletim sistemi platformu
 > **First Physical Reference Device:** Samsung Galaxy S7 (`SM-G930F` / `herolte`, Exynos 8890, Linux `3.18.140`, Halium 11, Pardus 23 `arm64`, `phoc 0.28.0`)
 > **Virtual Verification Target:** QEMU ARM64 `virt` (`debian13-arm64.qcow2`, Linux `6.12.117+deb13-arm64`, `phoc 0.46.0`, `GTK 4.18.6`) — *yalnızca sanal doğrulama; ikinci fiziksel cihaz kanıtı değildir.*
@@ -43,6 +43,11 @@
   - **Kilit Ekranı Saf Yardımcı & Regresyon Testleri (`crates/pardus-pure-shell/src/lock.rs`):** `is_stale_auth_epoch(submitted_epoch, current_epoch)` ve `resolve_unlock_ui_action(&decision) -> LockUiAction` (`hide_osk`, `focus_entry`, `is_error`, `status_msg`) saf yardımcıları çıkarılıp üretim `build_lock` callback'ine bağlandı.
   - **Test Kapsamı:** `lock::tests` altında `stale_auth_epoch_rejects_mismatched_generations` ve `unlock_ui_action_preserves_osk_and_error_state_across_decisions` eklendi (`Unlocked`, `Denied`, `RateLimited` durumlarında OSK gizleme, odak, hata ve durum mesajı korunumu).
   - **Doğrulama & Sınır:** `cargo test -p pardus-pure-shell --features zbus-backend` (`4/4`), `cargo test --workspace --features zbus-backend` (`91/91`) geçti. *Sınırlılık:* Bu birim testleri gerçek Galaxy S7 dokunmatik ekran, `squeekboard` veya PAM davranışını kanıtlamaz.
+- **Sprint 13 Görev 3–5 (`9ddc377`, `d35e918`, `88faf31`):**
+  - **Wi-Fi Parola Diyaloğu (`9ddc377`, `crates/pardus-pure-settings/src/main.rs`):** `format_wifi_dialog_heading()` ve `validate_wifi_password_input()` saf yardımcıları gerçek diyalog/callback akışına bağlandı; boş parola reddi, başlık formatlama ve iptal/bağlan öncesi giriş temizleme sırası için `3` test eklendi.
+  - **Ses Seviyesi UI Adaptörü (`d35e918`, `crates/pardus-pure-settings/src/main.rs`):** `should_throttle_volume_change()`, `volume_slider_to_percent()` (`round() as u8`) ve `format_volume_apply_status()` gerçek `vol_scale` callback'ine bağlandı; 80 ms debounce, yuvarlama ve durum mesajları için `3` test eklendi.
+  - **Parlaklık UI Adaptörü (`88faf31`, `crates/pardus-pure-settings/src/main.rs`):** `BRIGHTNESS_SLIDER_RANGE`, `format_brightness_card_title()` ve `brightness_slider_to_percent()` (`value as u8`) gerçek `br_scale` akışına bağlandı; başlık, `u8` dönüşümü ve `set_sensitive(has_backlight)` kontratı için `3` test eklendi.
+  - **Doğrulama & Sınır:** `cargo test -p pardus-pure-settings --features zbus-backend` (`12/12`), `cargo test --workspace --features zbus-backend` (`100/100`) geçti. *Sınırlılık:* Bu birim testleri saf adaptör ve kaynak-kontrat düzeyindedir; gerçek GTK4, `pactl`, `sysfs`/backlight yazımı veya fiziksel Galaxy S7 panel/ağ davranışını kanıtlamaz.
 
 ---
 
