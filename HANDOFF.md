@@ -1,6 +1,7 @@
 # Pardus Mobile — Engineering Handoff
 
-> **Current implementation HEAD:** `88faf31` *(Sprint 13 Görev 1–5 tamamlandı; **Sprint 10 uygulama kod tabanı:** `d5191e2`)*
+> **Current implementation HEAD:** `88faf31` *(Sprint 13 Görev 1–5; **Sprint 10 uygulama kod tabanı:** `d5191e2`)*
+> **Current `main` HEAD:** `e2f7338` *(Sprint 14 lint & QEMU UI Smoke doğrulaması)*
 > **Platform Vision:** Modüler, donanım uyarlama katmanına sahip Pardus mobil işletim sistemi platformu
 > **First Physical Reference Device:** Samsung Galaxy S7 (`SM-G930F` / `herolte`, Exynos 8890, Linux `3.18.140`, Halium 11, Pardus 23 `arm64`, `phoc 0.28.0`)
 > **Virtual Verification Target:** QEMU ARM64 `virt` (`debian13-arm64.qcow2`, Linux `6.12.117+deb13-arm64`, `phoc 0.46.0`, `GTK 4.18.6`) — *yalnızca sanal doğrulama; ikinci fiziksel cihaz kanıtı değildir.*
@@ -48,6 +49,10 @@
   - **Ses Seviyesi UI Adaptörü (`d35e918`, `crates/pardus-pure-settings/src/main.rs`):** `should_throttle_volume_change()`, `volume_slider_to_percent()` (`round() as u8`) ve `format_volume_apply_status()` gerçek `vol_scale` callback'ine bağlandı; 80 ms debounce, yuvarlama ve durum mesajları için `3` test eklendi.
   - **Parlaklık UI Adaptörü (`88faf31`, `crates/pardus-pure-settings/src/main.rs`):** `BRIGHTNESS_SLIDER_RANGE`, `format_brightness_card_title()` ve `brightness_slider_to_percent()` (`value as u8`) gerçek `br_scale` akışına bağlandı; başlık, `u8` dönüşümü ve `set_sensitive(has_backlight)` kontratı için `3` test eklendi.
   - **Doğrulama & Sınır:** `cargo test -p pardus-pure-settings --features zbus-backend` (`12/12`), `cargo test --workspace --features zbus-backend` (`100/100`) geçti. *Sınırlılık:* Bu birim testleri saf adaptör ve kaynak-kontrat düzeyindedir; gerçek GTK4, `pactl`, `sysfs`/backlight yazımı veya fiziksel Galaxy S7 panel/ağ davranışını kanıtlamaz.
+- **Sprint 14 (`7fb235a`, `e2f7338`):**
+  - **QEMU Disk Koruması & UI Smoke (`7fb235a`):** `scripts/verify_platform.sh` içinde `--full` ve `--ui-smoke` QEMU komutlarına `-snapshot` eklendi. `bash scripts/verify_platform.sh --ui-smoke` çalıştırıldı: `VERIFY_PLATFORM_UI_SMOKE_OK=1` (exit code `0`); `debian13-arm64.qcow2` SHA-256 öncesi ve sonrası `3c52a466f8a0942182878dcefa08cf4503279735f3187d52da8fb46bab0205ea` olarak değişmeden kaldı. *Sınırlılık:* PNG'ler QEMU `/tmp` içinde üretilip kapanışta atıldı (hosta kopyalanmadığı için görsel inceleme yapılmadı); QEMU başarısı fiziksel S7 doğrulaması yerine geçmez.
+  - **Lint & Kalite Kapısı (`e2f7338`):** `crates/pardus-pure-settings/src/main.rs` (`rustfmt`) ve `crates/pardus-pure-shell/src/shade.rs` (`mod tests` dosya sonuna taşındı) temizlendi; `cargo fmt --check`, `cargo clippy --workspace --all-targets --features zbus-backend -- -D warnings` ve `cargo test --workspace --features zbus-backend` (`100/100`) geçti.
+  - **Fiziksel S7 Durumu:** `BLOCKED` — `ssh s7` (`192.168.1.18:22`) zaman aşımı (`Connection timed out`); oturum, ikili SHA-256, Wi-Fi, ses ve parlaklık `UNKNOWN`. Hiçbir fiziksel cihaz değişikliği veya BCM4359 probu yapılmadı.
 
 ---
 
