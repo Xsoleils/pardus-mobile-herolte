@@ -3093,4 +3093,93 @@ mod tests {
 
         worker.shutdown();
     }
+
+    #[test]
+    fn radio_subscribers_receive_ssid_only_changes_and_nm_name_owner_changed() {
+        struct DynamicSsidBackend {
+            ssid: Arc<StdMutex<String>>,
+        }
+        impl SystemBackend for DynamicSsidBackend {
+            fn read_wifi_enabled(&self) -> Result<bool, SystemBusError> {
+                Ok(true)
+            }
+            fn set_wifi_enabled(&self, _enabled: bool) -> Result<(), SystemBusError> {
+                Ok(())
+            }
+            fn read_wifi_ssid(&self) -> Result<String, SystemBusError> {
+                Ok(self.ssid.lock().unwrap().clone())
+            }
+            #[cfg(feature = "zbus-backend")]
+            fn discover_bt_adapters(&self) -> Result<Vec<String>, SystemBusError> {
+                Ok(vec!["/org/bluez/hci0".to_string()])
+            }
+            fn read_bt_powered(&self) -> Result<bool, SystemBusError> {
+                Ok(false)
+            }
+            fn set_bt_powered(&self, _powered: bool) -> Result<(), SystemBusError> {
+                Ok(())
+            }
+            fn resolve_session_path(&self, _pid: u32) -> Result<String, SystemBusError> {
+                Ok("/org/freedesktop/login1/session/_1".to_string())
+            }
+            fn set_brightness_logind(
+                &self,
+                _s: &str,
+                _n: &str,
+                _r: u32,
+            ) -> Result<(), SystemBusError> {
+                Ok(())
+            }
+            fn set_osk_visible(&self, _visible: bool) -> Result<(), SystemBusError> {
+                Ok(())
+            }
+            fn get_osk_visible(&self) -> Result<bool, SystemBusError> {
+                Ok(false)
+            }
+        }
+
+        let ssid = Arc::new(StdMutex::new(String::new()));
+        let worker = BackgroundBusWorker::spawn(DynamicSsidBackend {
+            ssid: Arc::clone(&ssid),
+        });
+        let (tx, rx) = mpsc::channel();
+        worker.subscribe_radio_changes(move |snap| {
+            let _ = tx.send(snap.wifi_ssid);
+        });
+
+        // Test A: SSID-only transitions while wifi_enabled stays true.
+        worker.mark_properties_changed("org.freedesktop.NetworkManager");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Ok(String::new())
+        );
+
+        *ssid.lock().unwrap() = "PardusWiFi".to_string();
+        worker.mark_properties_changed("org.freedesktop.NetworkManager.Device.Wireless");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Ok("PardusWiFi".to_string())
+        );
+
+        // Duplicate SSID must not push again.
+        worker.mark_properties_changed("org.freedesktop.NetworkManager.Device.Wireless");
+        assert!(rx.recv_timeout(Duration::from_millis(80)).is_err());
+
+        *ssid.lock().unwrap() = "OfficeNet".to_string();
+        worker.mark_properties_changed("org.freedesktop.NetworkManager.Connection.Active");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Ok("OfficeNet".to_string())
+        );
+
+        // Test B: NameOwnerChanged on org.freedesktop.NetworkManager (service restart) pushes fresh state.
+        *ssid.lock().unwrap() = "ReconnectedNet".to_string();
+        worker.mark_properties_changed(NM_BUS_NAME);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Ok("ReconnectedNet".to_string())
+        );
+
+        worker.shutdown();
+    }
 }
