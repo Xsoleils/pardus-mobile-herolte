@@ -194,15 +194,17 @@ fn dispatch_shade_async(msg: ShadeAsyncMsg) {
                     }
                 }
                 ShadeAsyncMsg::WifiToggle { seq, next, res } => {
-                    if t.wifi_gen.get() == seq {
+                    if let Some(final_on) =
+                        resolve_toggle_outcome(t.wifi_gen.get(), seq, next, res.is_ok())
+                    {
                         if let Err(err_msg) = res {
-                            t.state.borrow_mut().wifi_on = !next;
-                            set_active_class(&t.btn_wifi, !next);
-                            t.lbl_wifi.set_text(&format_wifi_tile_label(!next, ""));
+                            t.state.borrow_mut().wifi_on = final_on;
+                            set_active_class(&t.btn_wifi, final_on);
+                            t.lbl_wifi.set_text(&format_wifi_tile_label(final_on, ""));
                             t.btn_wifi.set_tooltip_text(Some(err_msg.as_str()));
                         } else {
-                            t.lbl_wifi.set_text(&format_wifi_tile_label(next, ""));
-                            t.btn_wifi.set_tooltip_text(Some(if next {
+                            t.lbl_wifi.set_text(&format_wifi_tile_label(final_on, ""));
+                            t.btn_wifi.set_tooltip_text(Some(if final_on {
                                 "Wi-Fi açık • Bağlı değil"
                             } else {
                                 "Wi-Fi kapalı"
@@ -211,10 +213,12 @@ fn dispatch_shade_async(msg: ShadeAsyncMsg) {
                     }
                 }
                 ShadeAsyncMsg::BtToggle { seq, next, res } => {
-                    if t.bt_gen.get() == seq {
+                    if let Some(final_on) =
+                        resolve_toggle_outcome(t.bt_gen.get(), seq, next, res.is_ok())
+                    {
                         if let Err(err_msg) = res {
-                            t.state.borrow_mut().bt_on = !next;
-                            set_active_class(&t.btn_bt, !next);
+                            t.state.borrow_mut().bt_on = final_on;
+                            set_active_class(&t.btn_bt, final_on);
                             t.btn_bt.set_tooltip_text(Some(err_msg.as_str()));
                         } else {
                             t.btn_bt.set_tooltip_text(None);
@@ -464,6 +468,16 @@ pub fn format_shade_volume_label(vol_opt: Option<(u8, bool)>) -> String {
         Some((_, true)) => "Sessiz".to_string(),
         Some((v, false)) => format!("{v}%"),
         None => "Kullanılamıyor".to_string(),
+    }
+}
+
+pub fn resolve_toggle_outcome(current_gen: u64, seq: u64, next: bool, ok: bool) -> Option<bool> {
+    if current_gen != seq {
+        None
+    } else if ok {
+        Some(next)
+    } else {
+        Some(!next)
     }
 }
 
@@ -947,7 +961,8 @@ pub fn build_shade(
 #[cfg(test)]
 mod tests {
     use super::{
-        format_shade_brightness_label, format_shade_volume_label, should_open_shade_for_smoke,
+        format_shade_brightness_label, format_shade_volume_label, resolve_toggle_outcome,
+        should_open_shade_for_smoke,
     };
 
     #[test]
@@ -970,5 +985,15 @@ mod tests {
         assert_eq!(format_shade_volume_label(Some((40, false))), "40%");
         assert_eq!(format_shade_volume_label(Some((40, true))), "Sessiz");
         assert_eq!(format_shade_volume_label(None), "Kullanılamıyor");
+    }
+
+    #[test]
+    fn toggle_outcome_handles_ok_err_rollback_and_stale_seq() {
+        assert_eq!(resolve_toggle_outcome(3, 3, true, true), Some(true));
+        assert_eq!(resolve_toggle_outcome(3, 3, false, true), Some(false));
+        assert_eq!(resolve_toggle_outcome(3, 3, true, false), Some(false));
+        assert_eq!(resolve_toggle_outcome(3, 3, false, false), Some(true));
+        assert_eq!(resolve_toggle_outcome(4, 3, true, true), None);
+        assert_eq!(resolve_toggle_outcome(4, 3, true, false), None);
     }
 }
