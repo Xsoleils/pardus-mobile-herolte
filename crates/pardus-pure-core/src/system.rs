@@ -1416,20 +1416,110 @@ pub fn parse_nmcli_wifi_list(raw: &str) -> Vec<WifiNetworkInfo> {
 }
 
 /// Scans available Wi-Fi networks via `nmcli` without blocking UI when called on a worker thread.
+fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: std::time::Duration,
+    timeout_msg: &str,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("komut çalıştırılamadı: {e}"))?;
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_handle = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        if let Some(ref mut r) = out_pipe {
+            r.read_to_end(&mut buf)?;
+        }
+        Ok(buf)
+    });
+    let err_handle = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        if let Some(ref mut r) = err_pipe {
+            r.read_to_end(&mut buf)?;
+        }
+        Ok(buf)
+    });
+    let kill_group = |ch: &mut std::process::Child| {
+        #[cfg(unix)]
+        {
+            let pgid = ch.id() as libc::pid_t;
+            if pgid > 0 {
+                // Safety: pgid is a positive process group ID created by process_group(0).
+                let rc = unsafe { libc::kill(-pgid, libc::SIGKILL) };
+                if rc != 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() != Some(libc::ESRCH) {
+                        eprintln!("kill(-{pgid}, SIGKILL) uyarısı: {err}");
+                    }
+                }
+            }
+        }
+        let _ = ch.kill();
+        let _ = ch.wait();
+    };
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    kill_group(&mut child);
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    return Err(timeout_msg.to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => {
+                kill_group(&mut child);
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                return Err(format!("komut beklenemedi: {e}"));
+            }
+        }
+    };
+    let stdout = out_handle
+        .join()
+        .map_err(|_| "stdout okuyucu panikledi".to_string())?
+        .map_err(|e| format!("stdout okunamadı: {e}"))?;
+    let stderr = err_handle
+        .join()
+        .map_err(|_| "stderr okuyucu panikledi".to_string())?
+        .map_err(|e| format!("stderr okunamadı: {e}"))?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 pub fn scan_wifi_networks() -> Result<Vec<WifiNetworkInfo>, String> {
-    let out = Command::new("nmcli")
-        .args([
-            "-t",
-            "-f",
-            "IN-USE,SSID,SIGNAL,SECURITY",
-            "dev",
-            "wifi",
-            "list",
-            "--rescan",
-            "yes",
-        ])
-        .output()
-        .map_err(|e| format!("nmcli çalıştırılamadı: {e}"))?;
+    let mut cmd = Command::new("nmcli");
+    cmd.args([
+        "-t",
+        "-f",
+        "IN-USE,SSID,SIGNAL,SECURITY",
+        "dev",
+        "wifi",
+        "list",
+        "--rescan",
+        "yes",
+    ]);
+    let out = run_command_with_timeout(
+        &mut cmd,
+        std::time::Duration::from_secs(12),
+        "Wi-Fi taraması zaman aşımına uğradı",
+    )?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if err.is_empty() {
@@ -1859,5 +1949,20 @@ mod tests {
         assert_eq!(classify_nm_reason(7), WifiConnectError::WrongPassword);
         assert_eq!(classify_nm_reason(9), WifiConnectError::Timeout);
         assert_eq!(classify_nm_reason(38), WifiConnectError::NetworkUnreachable);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_with_timeout_kills_process_group_and_returns_promptly() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 5 & wait"]);
+        let start = std::time::Instant::now();
+        let res = run_command_with_timeout(
+            &mut cmd,
+            std::time::Duration::from_millis(150),
+            "test timeout",
+        );
+        assert_eq!(res.unwrap_err(), "test timeout");
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
 }

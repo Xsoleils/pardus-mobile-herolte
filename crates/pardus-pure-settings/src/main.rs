@@ -271,6 +271,48 @@ fn spawn_wifi_connect(
     });
 }
 
+struct ScanInFlightGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for ScanInFlightGuard {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanPollAction {
+    ApplyResult,
+    IgnoreStale,
+    KeepWaiting,
+    TimedOut,
+    Disconnected,
+}
+
+fn resolve_scan_poll_action(
+    is_ok: bool,
+    is_empty: bool,
+    current_gen: u64,
+    seq: u64,
+    ticks: u32,
+    max_ticks: u32,
+) -> ScanPollAction {
+    if is_ok {
+        if current_gen == seq {
+            ScanPollAction::ApplyResult
+        } else {
+            ScanPollAction::IgnoreStale
+        }
+    } else if is_empty {
+        if ticks >= max_ticks {
+            ScanPollAction::TimedOut
+        } else {
+            ScanPollAction::KeepWaiting
+        }
+    } else {
+        ScanPollAction::Disconnected
+    }
+}
+
 const BRIGHTNESS_SLIDER_RANGE: (f64, f64, f64) = (5.0, 100.0, 5.0);
 
 fn format_brightness_card_title(has_backlight: bool) -> &'static str {
@@ -635,11 +677,29 @@ fn build_ui(app: &Application) {
         let btn_c = scan_btn.clone();
         let net_ui_c = Rc::clone(&net_ui);
         let app_scan_outer = app.clone();
+        let scan_in_flight = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let scan_gen = std::rc::Rc::new(std::cell::Cell::new(0u64));
         scan_btn.connect_clicked(move |_| {
+            if scan_in_flight
+                .compare_exchange(
+                    false,
+                    true,
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                )
+                .is_err()
+            {
+                st_lbl.set_text("Tarama hâlâ devam ediyor...");
+                return;
+            }
+            let seq = scan_gen.get().wrapping_add(1);
+            scan_gen.set(seq);
             btn_c.set_sensitive(false);
             st_lbl.set_text("Taranıyor...");
             let (tx, rx) = std::sync::mpsc::channel();
+            let flag_c = std::sync::Arc::clone(&scan_in_flight);
             std::thread::spawn(move || {
+                let _guard = ScanInFlightGuard(flag_c);
                 let _ = tx.send(pardus_pure_core::system::scan_wifi_networks());
             });
             let st_lbl2 = st_lbl.clone();
@@ -647,9 +707,35 @@ fn build_ui(app: &Application) {
             let btn2 = btn_c.clone();
             let net_ui2 = Rc::clone(&net_ui_c);
             let app_for_scan = app_scan_outer.clone();
+            let gen_c = std::rc::Rc::clone(&scan_gen);
+            let ticks = std::rc::Rc::new(std::cell::Cell::new(0u32));
             gtk4::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
-                match rx.try_recv() {
-                    Ok(res) => {
+                let cur_ticks = ticks.get().saturating_add(1);
+                ticks.set(cur_ticks);
+                let recv = rx.try_recv();
+                let is_empty = matches!(recv, Err(std::sync::mpsc::TryRecvError::Empty));
+                match resolve_scan_poll_action(
+                    recv.is_ok(),
+                    is_empty,
+                    gen_c.get(),
+                    seq,
+                    cur_ticks,
+                    300,
+                ) {
+                    ScanPollAction::KeepWaiting => gtk4::glib::ControlFlow::Continue,
+                    ScanPollAction::IgnoreStale => gtk4::glib::ControlFlow::Break,
+                    ScanPollAction::TimedOut => {
+                        btn2.set_sensitive(true);
+                        st_lbl2.set_text("Tarama zaman aşımına uğradı");
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    ScanPollAction::Disconnected => {
+                        btn2.set_sensitive(true);
+                        st_lbl2.set_text("Tarama beklenmedik şekilde sonlandı");
+                        gtk4::glib::ControlFlow::Break
+                    }
+                    ScanPollAction::ApplyResult => {
+                        let res = recv.expect("ApplyResult implies Ok");
                         btn2.set_sensitive(true);
                         while let Some(child) = list_box2.first_child() {
                             list_box2.remove(&child);
@@ -720,11 +806,6 @@ fn build_ui(app: &Application) {
                             }
                             Err(err) => st_lbl2.set_text(&format!("Tarama yapılamadı: {err}")),
                         }
-                        gtk4::glib::ControlFlow::Break
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
-                    Err(_) => {
-                        btn2.set_sensitive(true);
                         gtk4::glib::ControlFlow::Break
                     }
                 }
@@ -1131,9 +1212,9 @@ mod tests {
     use super::{
         brightness_slider_to_percent, format_backend_status, format_brightness_card_title,
         format_bt_subtitle, format_volume_apply_status, format_wifi_dialog_heading,
-        format_wifi_subtitle, resolve_application_id, should_throttle_volume_change,
-        validate_wifi_password_input, volume_slider_to_percent, RadioHealth,
-        BRIGHTNESS_SLIDER_RANGE,
+        format_wifi_subtitle, resolve_application_id, resolve_scan_poll_action,
+        should_throttle_volume_change, validate_wifi_password_input, volume_slider_to_percent,
+        RadioHealth, ScanInFlightGuard, ScanPollAction, BRIGHTNESS_SLIDER_RANGE,
     };
     use std::time::Duration;
 
@@ -1301,5 +1382,44 @@ mod tests {
         assert!(src.contains("format_brightness_card_title(has_backlight)"));
         assert!(src.contains("br_scale.set_sensitive(has_backlight)"));
         assert!(src.contains("brightness_slider_to_percent(s.value())"));
+    }
+
+    #[test]
+    fn scan_in_flight_guard_clears_flag_on_drop_and_panic() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let flag = Arc::new(AtomicBool::new(true));
+        let flag_c = Arc::clone(&flag);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = ScanInFlightGuard(flag_c);
+            panic!("simulated worker panic");
+        }));
+        assert!(res.is_err());
+        assert!(!flag.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn scan_poll_action_handles_timeout_stale_and_disconnected() {
+        assert_eq!(
+            resolve_scan_poll_action(true, false, 2, 2, 10, 300),
+            ScanPollAction::ApplyResult
+        );
+        assert_eq!(
+            resolve_scan_poll_action(true, false, 3, 2, 10, 300),
+            ScanPollAction::IgnoreStale
+        );
+        assert_eq!(
+            resolve_scan_poll_action(false, true, 2, 2, 299, 300),
+            ScanPollAction::KeepWaiting
+        );
+        assert_eq!(
+            resolve_scan_poll_action(false, true, 2, 2, 300, 300),
+            ScanPollAction::TimedOut
+        );
+        assert_eq!(
+            resolve_scan_poll_action(false, false, 2, 2, 1, 300),
+            ScanPollAction::Disconnected
+        );
     }
 }
