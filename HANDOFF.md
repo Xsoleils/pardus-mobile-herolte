@@ -1,7 +1,7 @@
 # Pardus Mobile — Engineering Handoff
 
 > **Current implementation HEAD:** `88faf31` *(Sprint 13 Görev 1–5; **Sprint 10 uygulama kod tabanı:** `d5191e2`)*
-> **Current `main` HEAD:** `e2f7338` *(Sprint 14 lint & QEMU UI Smoke doğrulaması)*
+> **Current `main` HEAD:** `dbdf9b7` *(Sprint 15 QEMU UI Smoke & SSH host-key sabitleme)*
 > **Platform Vision:** Modüler, donanım uyarlama katmanına sahip Pardus mobil işletim sistemi platformu
 > **First Physical Reference Device:** Samsung Galaxy S7 (`SM-G930F` / `herolte`, Exynos 8890, Linux `3.18.140`, Halium 11, Pardus 23 `arm64`, `phoc 0.28.0`)
 > **Virtual Verification Target:** QEMU ARM64 `virt` (`debian13-arm64.qcow2`, Linux `6.12.117+deb13-arm64`, `phoc 0.46.0`, `GTK 4.18.6`) — *yalnızca sanal doğrulama; ikinci fiziksel cihaz kanıtı değildir.*
@@ -53,6 +53,14 @@
   - **QEMU Disk Koruması & UI Smoke (`7fb235a`):** `scripts/verify_platform.sh` içinde `--full` ve `--ui-smoke` QEMU komutlarına `-snapshot` eklendi. `bash scripts/verify_platform.sh --ui-smoke` çalıştırıldı: `VERIFY_PLATFORM_UI_SMOKE_OK=1` (exit code `0`); `debian13-arm64.qcow2` SHA-256 öncesi ve sonrası `3c52a466f8a0942182878dcefa08cf4503279735f3187d52da8fb46bab0205ea` olarak değişmeden kaldı. *Sınırlılık:* PNG'ler QEMU `/tmp` içinde üretilip kapanışta atıldı (hosta kopyalanmadığı için görsel inceleme yapılmadı); QEMU başarısı fiziksel S7 doğrulaması yerine geçmez.
   - **Lint & Kalite Kapısı (`e2f7338`):** `crates/pardus-pure-settings/src/main.rs` (`rustfmt`) ve `crates/pardus-pure-shell/src/shade.rs` (`mod tests` dosya sonuna taşındı) temizlendi; `cargo fmt --check`, `cargo clippy --workspace --all-targets --features zbus-backend -- -D warnings` ve `cargo test --workspace --features zbus-backend` (`100/100`) geçti.
   - **Fiziksel S7 Durumu:** `BLOCKED` — `ssh s7` (`192.168.1.18:22`) zaman aşımı (`Connection timed out`); oturum, ikili SHA-256, Wi-Fi, ses ve parlaklık `UNKNOWN`. Hiçbir fiziksel cihaz değişikliği veya BCM4359 probu yapılmadı.
+- **Sprint 15 (`dbdf9b7`):**
+  - **SSH Host-Key Sabitleme, Sınırlı Kapanma & PNG Aktarımı (`dbdf9b7cc33a3ec3dedf5386cc224acb77a6c49f`, `scripts/verify_platform.sh`):** `--full` ve `--ui-smoke` akışlarında `[127.0.0.1]:2222` ED25519 host key (`SHA256:1DTR2qzqr5lzwwfeWe02ycQA60DnTOnPmUStXSXiMPU`) `mktemp` (`chmod 600`) ile sabitlendi (`StrictHostKeyChecking=yes`), `shutdown_qemu()` zombie/timeout koruması eklendi ve UI Smoke PNG'leri hostta benzersiz `.dev-factory-logs/ui-smoke/20261229T171436Z-2325/` altına aktarıldı.
+  - **Doğrulama Çıktıları:** `VERIFY_PLATFORM_UI_SMOKE_OK=1` (exit code `0`), `QEMU_POWEROFF_CLEAN: full (2s)` ve `ui-smoke (2s)`, `NO_LEFTOVER_QEMU`. `debian13-arm64.qcow2` SHA-256 öncesi ve sonrası `3c52a466f8a0942182878dcefa08cf4503279735f3187d52da8fb46bab0205ea` olarak değişmedi.
+  - **Host PNG Kanıtları (`.dev-factory-logs/ui-smoke/20261229T171436Z-2325/`):**
+    - `home.png` (`32961` B, `528d1e08597f3bb803e292b9e402fedaa614b3a57af9ec0cdd9a2bb94e7de157`)
+    - `shade.png` (`35338` B, `5fedfc81f02e9305eb09d5a7b09d4ec4f33e63bdc9425d3d828abe5c47aa5a9e`)
+    - `settings.png` (`35295` B, `29760acaea1d7953d31c4b5057c013cd7bd9852f2c87c782f281b916fbf06164`)
+  - **Görsel İnceleme (Gemini):** `home.png`, `shade.png` ve `settings.png` Matte Slate & Rose temasıyla düzgün çizilmiş olarak gözlendi (bağımsız GPT görsel incelemesi henüz yapılmadı). *Sınırlılık & S7:* QEMU `virt` gerçek Wi-Fi, Bluetooth, ses, parlaklık veya fiziksel donanım doğrulaması değildir; fiziksel S7 bu sprintte kullanılmadı ve hâlâ `BLOCKED`.
 
 ---
 
