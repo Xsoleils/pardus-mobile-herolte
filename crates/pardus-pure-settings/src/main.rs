@@ -271,6 +271,18 @@ fn spawn_wifi_connect(
     });
 }
 
+fn format_wifi_dialog_heading(ssid: &str, security_label: &str) -> String {
+    format!("{ssid} ({security_label})")
+}
+
+fn validate_wifi_password_input(pw: &str) -> Result<(), &'static str> {
+    if pw.is_empty() {
+        Err("Parola boş olamaz")
+    } else {
+        Ok(())
+    }
+}
+
 fn prompt_wifi_password_and_connect(
     app: &Application,
     ssid: String,
@@ -294,7 +306,7 @@ fn prompt_wifi_password_and_connect(
         box_v.add_css_class("ricing-surface");
     }
 
-    let title = Label::new(Some(&format!("{ssid} ({security_label})")));
+    let title = Label::new(Some(&format_wifi_dialog_heading(&ssid, &security_label)));
     title.set_xalign(0.0);
     title.add_css_class("pure-card-title");
 
@@ -337,8 +349,8 @@ fn prompt_wifi_password_and_connect(
         connect_btn.connect_clicked(move |_| {
             let pw = e.text().to_string();
             e.set_text("");
-            if pw.is_empty() {
-                st.set_text("Parola boş olamaz");
+            if let Err(msg) = validate_wifi_password_input(&pw) {
+                st.set_text(msg);
                 return;
             }
             let save = sc.is_active();
@@ -1086,8 +1098,8 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_backend_status, format_bt_subtitle, format_wifi_subtitle, resolve_application_id,
-        RadioHealth,
+        format_backend_status, format_bt_subtitle, format_wifi_dialog_heading,
+        format_wifi_subtitle, resolve_application_id, validate_wifi_password_input, RadioHealth,
     };
 
     #[test]
@@ -1162,5 +1174,47 @@ mod tests {
         assert!(format_wifi_subtitle(&err_health).contains("D-Bus erişilemiyor"));
         assert!(format_bt_subtitle(&err_health).contains("D-Bus erişilemiyor"));
         assert!(format_backend_status(&err_health).contains("Kısıtlı / Hata"));
+    }
+
+    #[test]
+    fn wifi_password_validation_rejects_empty_and_accepts_non_empty() {
+        assert_eq!(validate_wifi_password_input(""), Err("Parola boş olamaz"));
+        assert_eq!(validate_wifi_password_input(" "), Ok(()));
+        assert_eq!(validate_wifi_password_input("pardus-test-key"), Ok(()));
+    }
+
+    #[test]
+    fn wifi_dialog_heading_formats_ssid_and_security_label() {
+        assert_eq!(
+            format_wifi_dialog_heading("PardusNet", "WPA2"),
+            "PardusNet (WPA2)"
+        );
+        assert_eq!(
+            format_wifi_dialog_heading("Guest", "WPA3/SAE"),
+            "Guest (WPA3/SAE)"
+        );
+    }
+
+    #[test]
+    fn wifi_password_dialog_clears_entry_on_cancel_and_before_connect() {
+        let src = include_str!("main.rs");
+        let dialog_start = src
+            .find("fn prompt_wifi_password_and_connect(")
+            .expect("prompt_wifi_password_and_connect must exist");
+        let dialog_body = &src[dialog_start..];
+        let cancel_idx = dialog_body
+            .find("cancel_btn.connect_clicked")
+            .expect("cancel_btn handler must exist");
+        let connect_idx = dialog_body
+            .find("connect_btn.connect_clicked")
+            .expect("connect_btn handler must exist");
+        let spawn_idx = dialog_body
+            .find("spawn_wifi_connect(")
+            .expect("spawn_wifi_connect call must exist");
+
+        assert!(dialog_body[cancel_idx..connect_idx].contains("e.set_text(\"\");"));
+        let connect_to_spawn = &dialog_body[connect_idx..spawn_idx];
+        assert!(connect_to_spawn.contains("e.set_text(\"\");"));
+        assert!(connect_to_spawn.contains("validate_wifi_password_input(&pw)"));
     }
 }
