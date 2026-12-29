@@ -1,6 +1,6 @@
 # Pardus Mobile — Engineering Handoff
 
-> **Current `main` HEAD:** `703aca5` *(Sprint 12 Görev 2–3 tamamlandı; **Sprint 10 uygulama kod tabanı:** `d5191e2`)*
+> **Current `main` HEAD:** `5f60697` *(Sprint 13 Görev 1 tamamlandı; **Sprint 10 uygulama kod tabanı:** `d5191e2`)*
 > **Platform Vision:** Modüler, donanım uyarlama katmanına sahip Pardus mobil işletim sistemi platformu
 > **First Physical Reference Device:** Samsung Galaxy S7 (`SM-G930F` / `herolte`, Exynos 8890, Linux `3.18.140`, Halium 11, Pardus 23 `arm64`, `phoc 0.28.0`)
 > **Virtual Verification Target:** QEMU ARM64 `virt` (`debian13-arm64.qcow2`, Linux `6.12.117+deb13-arm64`, `phoc 0.46.0`, `GTK 4.18.6`) — *yalnızca sanal doğrulama; ikinci fiziksel cihaz kanıtı değildir.*
@@ -39,6 +39,10 @@
   - **Shade Smoke Regresyon Testleri (`94de996`):** `should_open_shade_for_smoke()` saf fonksiyonu (`Some("1")` -> `true`, `Some("0")`/`""`/`"true"`/`None` -> `false`) ve `gate2_open_for_smoke_source_contract_is_explicitly_gated_and_ordered` statik kaynak-kontrat koruması eklendi.
   - **NM D-Bus & SSID Regresyon Testleri (`703aca5`):** `bus.rs` içinde `radio_subscribers_receive_ssid_only_changes_and_nm_name_owner_changed` eklendi (`wifi_enabled=true` sabitken SSID-only `"" -> "PardusWiFi" -> "OfficeNet"`, duplicate engelleme ve `org.freedesktop.NetworkManager` `NameOwnerChanged` sonrası taze durum push'u).
   - **Doğrulama & Sınır:** `cargo test --workspace --features zbus-backend` ile `89/89` test geçti (`59 + 8 + 12 + 4 + 3 + 2 + 1`). *Sınırlılık:* Bu testler mock, saf fonksiyon ve statik kaynak-kontrat düzeyindedir; gerçek S7 D-Bus/GTK davranışını kanıtlamaz.
+- **Sprint 13 Görev 1 (`5f60697`):**
+  - **Kilit Ekranı Saf Yardımcı & Regresyon Testleri (`crates/pardus-pure-shell/src/lock.rs`):** `is_stale_auth_epoch(submitted_epoch, current_epoch)` ve `resolve_unlock_ui_action(&decision) -> LockUiAction` (`hide_osk`, `focus_entry`, `is_error`, `status_msg`) saf yardımcıları çıkarılıp üretim `build_lock` callback'ine bağlandı.
+  - **Test Kapsamı:** `lock::tests` altında `stale_auth_epoch_rejects_mismatched_generations` ve `unlock_ui_action_preserves_osk_and_error_state_across_decisions` eklendi (`Unlocked`, `Denied`, `RateLimited` durumlarında OSK gizleme, odak, hata ve durum mesajı korunumu).
+  - **Doğrulama & Sınır:** `cargo test -p pardus-pure-shell --features zbus-backend` (`4/4`), `cargo test --workspace --features zbus-backend` (`91/91`) geçti. *Sınırlılık:* Bu birim testleri gerçek Galaxy S7 dokunmatik ekran, `squeekboard` veya PAM davranışını kanıtlamaz.
 
 ---
 
