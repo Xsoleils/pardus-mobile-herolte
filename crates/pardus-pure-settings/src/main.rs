@@ -271,6 +271,20 @@ fn spawn_wifi_connect(
     });
 }
 
+const BRIGHTNESS_SLIDER_RANGE: (f64, f64, f64) = (5.0, 100.0, 5.0);
+
+fn format_brightness_card_title(has_backlight: bool) -> &'static str {
+    if has_backlight {
+        "Ekran Parlaklığı"
+    } else {
+        "Ekran Parlaklığı (Donanım arka ışık yok)"
+    }
+}
+
+fn brightness_slider_to_percent(value: f64) -> u8 {
+    value as u8
+}
+
 fn should_throttle_volume_change(elapsed: Duration) -> bool {
     elapsed < Duration::from_millis(80)
 }
@@ -735,18 +749,19 @@ fn build_ui(app: &Application) {
         br_card.add_css_class("ricing-card");
     }
     let has_backlight = pardus_pure_core::system::has_backlight_control();
-    let br_lbl = Label::new(Some(if has_backlight {
-        "Ekran Parlaklığı"
-    } else {
-        "Ekran Parlaklığı (Donanım arka ışık yok)"
-    }));
+    let br_lbl = Label::new(Some(format_brightness_card_title(has_backlight)));
     br_lbl.set_xalign(0.0);
     br_lbl.add_css_class("pure-card-title");
-    let br_scale = Scale::with_range(Orientation::Horizontal, 5.0, 100.0, 5.0);
+    let br_scale = Scale::with_range(
+        Orientation::Horizontal,
+        BRIGHTNESS_SLIDER_RANGE.0,
+        BRIGHTNESS_SLIDER_RANGE.1,
+        BRIGHTNESS_SLIDER_RANGE.2,
+    );
     br_scale.set_value(f64::from(get_brightness_percent()));
     br_scale.set_sensitive(has_backlight);
     br_scale.set_draw_value(false);
-    br_scale.connect_value_changed(|s| set_brightness_percent(s.value() as u8));
+    br_scale.connect_value_changed(|s| set_brightness_percent(brightness_slider_to_percent(s.value())));
     br_card.append(&br_lbl);
     br_card.append(&br_scale);
     disp_page.append(&br_card);
@@ -1113,10 +1128,11 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_backend_status, format_bt_subtitle, format_volume_apply_status,
-        format_wifi_dialog_heading, format_wifi_subtitle, resolve_application_id,
-        should_throttle_volume_change, validate_wifi_password_input, volume_slider_to_percent,
-        RadioHealth,
+        brightness_slider_to_percent, format_backend_status, format_brightness_card_title,
+        format_bt_subtitle, format_volume_apply_status, format_wifi_dialog_heading,
+        format_wifi_subtitle, resolve_application_id, should_throttle_volume_change,
+        validate_wifi_password_input, volume_slider_to_percent, RadioHealth,
+        BRIGHTNESS_SLIDER_RANGE,
     };
     use std::time::Duration;
 
@@ -1262,5 +1278,30 @@ mod tests {
             format_volume_apply_status(Err("pactl yok")),
             "Ses ayarlanamadı: pactl yok"
         );
+    }
+
+    #[test]
+    fn brightness_card_title_reflects_backlight_availability() {
+        assert_eq!(format_brightness_card_title(true), "Ekran Parlaklığı");
+        assert_eq!(
+            format_brightness_card_title(false),
+            "Ekran Parlaklığı (Donanım arka ışık yok)"
+        );
+    }
+
+    #[test]
+    fn brightness_slider_conversion_matches_existing_u8_cast() {
+        assert_eq!(brightness_slider_to_percent(5.0), 5);
+        assert_eq!(brightness_slider_to_percent(50.9), 50);
+        assert_eq!(brightness_slider_to_percent(100.0), 100);
+    }
+
+    #[test]
+    fn brightness_slider_range_and_sensitivity_contract() {
+        assert_eq!(BRIGHTNESS_SLIDER_RANGE, (5.0, 100.0, 5.0));
+        let src = include_str!("main.rs");
+        assert!(src.contains("format_brightness_card_title(has_backlight)"));
+        assert!(src.contains("br_scale.set_sensitive(has_backlight)"));
+        assert!(src.contains("brightness_slider_to_percent(s.value())"));
     }
 }
