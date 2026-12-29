@@ -761,7 +761,8 @@ fn build_ui(app: &Application) {
     br_scale.set_value(f64::from(get_brightness_percent()));
     br_scale.set_sensitive(has_backlight);
     br_scale.set_draw_value(false);
-    br_scale.connect_value_changed(|s| set_brightness_percent(brightness_slider_to_percent(s.value())));
+    br_scale
+        .connect_value_changed(|s| set_brightness_percent(brightness_slider_to_percent(s.value())));
     br_card.append(&br_lbl);
     br_card.append(&br_scale);
     disp_page.append(&br_card);
@@ -1270,10 +1271,7 @@ mod tests {
 
     #[test]
     fn volume_apply_status_formats_verified_and_error_messages() {
-        assert_eq!(
-            format_volume_apply_status(Ok(55)),
-            "Ses: %55 (Doğrulandı)"
-        );
+        assert_eq!(format_volume_apply_status(Ok(55)), "Ses: %55 (Doğrulandı)");
         assert_eq!(
             format_volume_apply_status(Err("pactl yok")),
             "Ses ayarlanamadı: pactl yok"
