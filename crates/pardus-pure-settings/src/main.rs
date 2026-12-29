@@ -271,6 +271,21 @@ fn spawn_wifi_connect(
     });
 }
 
+fn should_throttle_volume_change(elapsed: Duration) -> bool {
+    elapsed < Duration::from_millis(80)
+}
+
+fn volume_slider_to_percent(value: f64) -> u8 {
+    value.round() as u8
+}
+
+fn format_volume_apply_status(res: Result<u8, &str>) -> String {
+    match res {
+        Ok(actual) => format!("Ses: %{actual} (Doğrulandı)"),
+        Err(err) => format!("Ses ayarlanamadı: {err}"),
+    }
+}
+
 fn format_wifi_dialog_heading(ssid: &str, security_label: &str) -> String {
     format!("{ssid} ({security_label})")
 }
@@ -828,11 +843,11 @@ fn build_ui(app: &Application) {
         let lbl_c = sink_status_lbl.clone();
         vol_scale.connect_value_changed(move |s| {
             let now = Instant::now();
-            if now.duration_since(*lw.borrow()) < Duration::from_millis(80) {
+            if should_throttle_volume_change(now.duration_since(*lw.borrow())) {
                 return;
             }
             *lw.borrow_mut() = now;
-            let target = s.value().round() as u8;
+            let target = volume_slider_to_percent(s.value());
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let _ = tx.send(set_audio_volume_percent(target));
@@ -840,11 +855,11 @@ fn build_ui(app: &Application) {
             let lbl2 = lbl_c.clone();
             gtk4::glib::timeout_add_local(Duration::from_millis(30), move || match rx.try_recv() {
                 Ok(Ok(actual)) => {
-                    lbl2.set_text(&format!("Ses: %{actual} (Doğrulandı)"));
+                    lbl2.set_text(&format_volume_apply_status(Ok(actual)));
                     gtk4::glib::ControlFlow::Break
                 }
                 Ok(Err(err)) => {
-                    lbl2.set_text(&format!("Ses ayarlanamadı: {err}"));
+                    lbl2.set_text(&format_volume_apply_status(Err(&err)));
                     gtk4::glib::ControlFlow::Break
                 }
                 Err(_) => gtk4::glib::ControlFlow::Continue,
@@ -1098,9 +1113,12 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_backend_status, format_bt_subtitle, format_wifi_dialog_heading,
-        format_wifi_subtitle, resolve_application_id, validate_wifi_password_input, RadioHealth,
+        format_backend_status, format_bt_subtitle, format_volume_apply_status,
+        format_wifi_dialog_heading, format_wifi_subtitle, resolve_application_id,
+        should_throttle_volume_change, validate_wifi_password_input, volume_slider_to_percent,
+        RadioHealth,
     };
+    use std::time::Duration;
 
     #[test]
     fn default_app_id_when_env_unset_or_falsy() {
@@ -1216,5 +1234,33 @@ mod tests {
         let connect_to_spawn = &dialog_body[connect_idx..spawn_idx];
         assert!(connect_to_spawn.contains("e.set_text(\"\");"));
         assert!(connect_to_spawn.contains("validate_wifi_password_input(&pw)"));
+    }
+
+    #[test]
+    fn volume_debounce_blocks_under_80ms_and_allows_at_or_above_80ms() {
+        assert!(should_throttle_volume_change(Duration::from_millis(0)));
+        assert!(should_throttle_volume_change(Duration::from_millis(79)));
+        assert!(!should_throttle_volume_change(Duration::from_millis(80)));
+        assert!(!should_throttle_volume_change(Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn volume_slider_rounding_matches_existing_u8_conversion() {
+        assert_eq!(volume_slider_to_percent(0.0), 0);
+        assert_eq!(volume_slider_to_percent(49.4), 49);
+        assert_eq!(volume_slider_to_percent(49.5), 50);
+        assert_eq!(volume_slider_to_percent(100.0), 100);
+    }
+
+    #[test]
+    fn volume_apply_status_formats_verified_and_error_messages() {
+        assert_eq!(
+            format_volume_apply_status(Ok(55)),
+            "Ses: %55 (Doğrulandı)"
+        );
+        assert_eq!(
+            format_volume_apply_status(Err("pactl yok")),
+            "Ses ayarlanamadı: pactl yok"
+        );
     }
 }
