@@ -15,8 +15,9 @@ SYSROOT="${PARDUS_ARM64_SYSROOT:-/home/gemini/sysroots/bookworm-arm64}"
 case "${1:---quick}" in
   --quick) MODE="quick" ;;
   --full) MODE="full" ;;
+  --ui-smoke) MODE="ui-smoke" ;;
   *)
-    echo "Usage: $0 [--quick|--full]" >&2
+    echo "Usage: $0 [--quick|--full|--ui-smoke]" >&2
     exit 2
     ;;
 esac
@@ -103,4 +104,89 @@ ldd /opt/pardus-mobile/pardus-pure-settings | grep "not found" && exit 1 || echo
 EOQ
 ssh -i /home/gemini/.ssh/id_ed25519 -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 'poweroff' </dev/null || true
 sleep 3
-echo "VERIFY_PLATFORM_FULL_OK=1"
+if [ "$MODE" = "full" ]; then
+  echo "VERIFY_PLATFORM_FULL_OK=1"
+  exit 0
+fi
+
+echo "=== [7/7] UI SMOKE: LIVE PHOC HOME / SHADE / SETTINGS ==="
+qemu-system-aarch64 \
+  -machine virt -cpu cortex-a57 -smp 2 -m 2048 \
+  -bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd \
+  -kernel "$QEMU_OUT_DIR/vmlinuz-arm64" \
+  -initrd "$QEMU_OUT_DIR/initrd-arm64.img" \
+  -append "console=ttyAMA0 root=/dev/vda rw systemd.unit=multi-user.target" \
+  -drive "if=none,id=hd0,format=qcow2,file=${QEMU_OUT_DIR}/debian13-arm64.qcow2" \
+  -device "virtio-blk-pci,drive=hd0" \
+  -device "virtio-gpu-pci" \
+  -netdev "user,id=net0,hostfwd=tcp::2222-:22" \
+  -device "virtio-net-pci,netdev=net0" \
+  -nographic </dev/null > /tmp/verify-qemu-ui.log 2>&1 &
+QEMU_UI_PID=$!
+trap 'kill $QEMU_UI_PID 2>/dev/null || true' EXIT
+
+for _ in $(seq 1 40); do
+  if ssh -i /home/gemini/.ssh/id_ed25519 -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=2 -o BatchMode=yes root@127.0.0.1 'echo QEMU_UI_SSH_OK' </dev/null 2>/dev/null; then
+    break
+  fi
+  sleep 1
+done
+
+scp -i /home/gemini/.ssh/id_ed25519 -P 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q \
+  "$REPO_ROOT/target/aarch64-unknown-linux-gnu/debug/pardus-pure-shell" \
+  "$REPO_ROOT/target/aarch64-unknown-linux-gnu/debug/pardus-pure-settings" \
+  root@127.0.0.1:/tmp/
+
+ssh -i /home/gemini/.ssh/id_ed25519 -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes root@127.0.0.1 'bash -s' </dev/null <<'EOU'
+set -euo pipefail
+chmod +x /tmp/pardus-pure-shell /tmp/pardus-pure-settings
+sha256sum /tmp/pardus-pure-shell /tmp/pardus-pure-settings
+export XDG_RUNTIME_DIR=/tmp/xdg-ui-smoke
+rm -rf "$XDG_RUNTIME_DIR" && mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+cat > /tmp/phoc-ui-smoke.ini <<EOF
+[output:HEADLESS-1]
+mode = 360x640@60Hz
+scale = 1
+EOF
+cat > /tmp/ui-smoke-home.sh <<'EOS'
+#!/bin/bash
+sleep 1
+export WAYLAND_DISPLAY=wayland-0 GSK_RENDERER=cairo
+PARDUS_PURE_SKIP_LOCK=1 /tmp/pardus-pure-shell >/tmp/ui-home.log 2>&1 &
+PID=$!
+sleep 3
+grim /tmp/qemu-home-ui.png
+kill -9 $PID 2>/dev/null || true
+EOS
+cat > /tmp/ui-smoke-shade.sh <<'EOS'
+#!/bin/bash
+sleep 1
+export WAYLAND_DISPLAY=wayland-0 GSK_RENDERER=cairo
+PARDUS_PURE_SKIP_LOCK=1 PARDUS_PURE_OPEN_SHADE=1 /tmp/pardus-pure-shell >/tmp/ui-shade.log 2>&1 &
+PID=$!
+sleep 3
+grim /tmp/qemu-shade-ui.png
+kill -9 $PID 2>/dev/null || true
+EOS
+cat > /tmp/ui-smoke-settings.sh <<'EOS'
+#!/bin/bash
+sleep 1
+export WAYLAND_DISPLAY=wayland-0 GSK_RENDERER=cairo
+/tmp/pardus-pure-settings >/tmp/ui-settings.log 2>&1 &
+PID=$!
+sleep 4
+grim /tmp/qemu-settings-ui.png
+kill -9 $PID 2>/dev/null || true
+EOS
+chmod +x /tmp/ui-smoke-home.sh /tmp/ui-smoke-shade.sh /tmp/ui-smoke-settings.sh
+timeout 15 dbus-run-session -- env WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 phoc -X -C /tmp/phoc-ui-smoke.ini -E /tmp/ui-smoke-home.sh >/dev/null 2>&1 || true
+timeout 15 dbus-run-session -- env WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 phoc -X -C /tmp/phoc-ui-smoke.ini -E /tmp/ui-smoke-shade.sh >/dev/null 2>&1 || true
+timeout 15 dbus-run-session -- env WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 phoc -X -C /tmp/phoc-ui-smoke.ini -E /tmp/ui-smoke-settings.sh >/dev/null 2>&1 || true
+test -s /tmp/qemu-home-ui.png
+test -s /tmp/qemu-shade-ui.png
+test -s /tmp/qemu-settings-ui.png
+ls -la /tmp/qemu-home-ui.png /tmp/qemu-shade-ui.png /tmp/qemu-settings-ui.png
+EOU
+ssh -i /home/gemini/.ssh/id_ed25519 -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 'poweroff' </dev/null || true
+sleep 2
+echo "VERIFY_PLATFORM_UI_SMOKE_OK=1"

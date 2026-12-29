@@ -260,6 +260,9 @@ fn main() {
         lock_cb,
         &state,
     ));
+    if std::env::var("PARDUS_PURE_OPEN_SHADE").as_deref() == Ok("1") {
+        shade_ui.open_for_smoke(&state);
+    }
     {
         let sw = shade_ui.win.clone();
         let tw = home_ui.top_win.clone();

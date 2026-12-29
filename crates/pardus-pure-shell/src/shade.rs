@@ -437,6 +437,17 @@ impl ShadeUi {
     pub fn close(&self, state: &Rc<RefCell<ShellState>>) {
         self.abort(state);
     }
+
+    /// Deterministically opens the Quick Settings shade for headless Wayland UI smoke tests.
+    pub fn open_for_smoke(&self, state: &Rc<RefCell<ShellState>>) {
+        self.cancel_anim();
+        self.sync_state(state);
+        self.current_y.set(SHADE_OPEN_Y);
+        self.drag_start_y.set(f64::from(SHADE_OPEN_Y));
+        self.fixed.move_(&self.panel_wrap, 0, SHADE_OPEN_Y);
+        state.borrow_mut().shade_visible = true;
+        self.win.show_all();
+    }
 }
 
 pub fn build_shade(
