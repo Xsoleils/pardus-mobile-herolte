@@ -182,18 +182,14 @@ fn dispatch_shade_async(msg: ShadeAsyncMsg) {
                             t.btn_mute.set_sensitive(true);
                             t.syncing_vol.set(true);
                             t.vol_scale.set_value(f64::from(v));
-                            let txt = if muted {
-                                "Sessiz".to_string()
-                            } else {
-                                format!("{v}%")
-                            };
-                            t.lbl_vol_pct.set_text(&txt);
+                            t.lbl_vol_pct
+                                .set_text(&format_shade_volume_label(Some((v, muted))));
                             t.syncing_vol.set(false);
                         }
                         None => {
                             t.vol_scale.set_sensitive(false);
                             t.btn_mute.set_sensitive(false);
-                            t.lbl_vol_pct.set_text("Yok");
+                            t.lbl_vol_pct.set_text(&format_shade_volume_label(None));
                         }
                     }
                 }
@@ -322,11 +318,11 @@ impl ShadeUi {
         self.br_scale.set_sensitive(has_bl);
         if has_bl {
             self.br_scale.set_value(f64::from(br));
-            self.lbl_br_pct.set_text(&format!("{br}%"));
         } else {
             self.br_scale.set_value(5.0);
-            self.lbl_br_pct.set_text("Yok");
         }
+        self.lbl_br_pct
+            .set_text(&format_shade_brightness_label(has_bl, br));
         self.syncing_br.set(false);
     }
 
@@ -453,6 +449,22 @@ impl ShadeUi {
 /// Pure env-gate predicate for `PARDUS_PURE_OPEN_SHADE`: only `"1"` enables smoke mode.
 pub fn should_open_shade_for_smoke(val: Option<&str>) -> bool {
     matches!(val, Some("1"))
+}
+
+pub fn format_shade_brightness_label(has_bl: bool, pct: u8) -> String {
+    if has_bl {
+        format!("{pct}%")
+    } else {
+        "Kullanılamıyor".to_string()
+    }
+}
+
+pub fn format_shade_volume_label(vol_opt: Option<(u8, bool)>) -> String {
+    match vol_opt {
+        Some((_, true)) => "Sessiz".to_string(),
+        Some((v, false)) => format!("{v}%"),
+        None => "Kullanılamıyor".to_string(),
+    }
 }
 
 pub fn build_shade(
@@ -934,7 +946,9 @@ pub fn build_shade(
 
 #[cfg(test)]
 mod tests {
-    use super::should_open_shade_for_smoke;
+    use super::{
+        format_shade_brightness_label, format_shade_volume_label, should_open_shade_for_smoke,
+    };
 
     #[test]
     fn open_shade_for_smoke_only_enables_on_exact_1() {
@@ -943,5 +957,18 @@ mod tests {
         assert!(!should_open_shade_for_smoke(Some("")));
         assert!(!should_open_shade_for_smoke(Some("true")));
         assert!(!should_open_shade_for_smoke(None));
+    }
+
+    #[test]
+    fn shade_brightness_label_handles_available_and_unavailable() {
+        assert_eq!(format_shade_brightness_label(true, 75), "75%");
+        assert_eq!(format_shade_brightness_label(false, 75), "Kullanılamıyor");
+    }
+
+    #[test]
+    fn shade_volume_label_handles_active_muted_and_unavailable() {
+        assert_eq!(format_shade_volume_label(Some((40, false))), "40%");
+        assert_eq!(format_shade_volume_label(Some((40, true))), "Sessiz");
+        assert_eq!(format_shade_volume_label(None), "Kullanılamıyor");
     }
 }
