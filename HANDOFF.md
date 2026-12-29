@@ -1,6 +1,6 @@
 # Pardus Mobile — Engineering Handoff
 
-> **Current `main` HEAD:** `56c7e89` *(dokümantasyon güncellemesi; **Sprint 10 teknik kod tabanı:** `d5191e2`)*
+> **Current `main` HEAD:** `a713f4d` *(Sprint 11 tamamlandı; **Sprint 10 uygulama kod tabanı:** `d5191e2`)*
 > **Platform Vision:** Modüler, donanım uyarlama katmanına sahip Pardus mobil işletim sistemi platformu
 > **First Physical Reference Device:** Samsung Galaxy S7 (`SM-G930F` / `herolte`, Exynos 8890, Linux `3.18.140`, Halium 11, Pardus 23 `arm64`, `phoc 0.28.0`)
 > **Virtual Verification Target:** QEMU ARM64 `virt` (`debian13-arm64.qcow2`, Linux `6.12.117+deb13-arm64`, `phoc 0.46.0`, `GTK 4.18.6`) — *yalnızca sanal doğrulama; ikinci fiziksel cihaz kanıtı değildir.*
@@ -31,6 +31,10 @@
   - `org.freedesktop.NetworkManager` `PropertiesChanged` + `NameOwnerChanged` olay tabanlı senkronizasyon (`bus.rs` + `system.rs` + `Settings` + `Shade`), tekrar eden durumların filtrelenmesi (deduplication) ve bağlantı kopmasında yeniden okuma (`d5191e2`: `cargo test --workspace --features zbus-backend` ile `130/130` Rust testi, `clippy -D warnings` 0 uyarı, `VERIFY_PLATFORM_QUICK_OK=1`).
   - Canlı S7 üzerinde `nmcli radio wifi off/on` sırasında `dbus-monitor` ile `PropertiesChanged` sinyalleri doğrulandı (`s7-settings-s10.png`).
   - Canlı QEMU Debian 13 `phoc` (`wayland-0`, `HEADLESS-1` `360x640@60Hz`) oturumunda `qemu-home-s10.png` ve `qemu-settings-s10.png` yakalanarak sahte donanım üretilmediği (`Bağlı değil / Kullanılamıyor`) doğrulandı.
+- **Sprint 11 (`bbf028d`, `2fbfd53`, `a713f4d`):**
+  - **UI Smoke (`bbf028d`):** `scripts/verify_platform.sh --ui-smoke`, `PARDUS_PURE_OPEN_SHADE=1` ve `ShadeUi::open_for_smoke()` eklendi. QEMU Debian 13 içinde canlı `phoc` (`WLR_BACKENDS=headless`, `WLR_RENDERER=pixman`) ile 3 ayrı oturumda `qemu-home-ui.png` (`34.439 B`), `qemu-shade-ui.png` (`35.975 B`, görsel olarak `Hızlı Ayarlar`, parlaklık `Yok`, ses `Yok`, `Wi-Fi (Açık)` doğrulandı) ve `qemu-settings-ui.png` (`35.453 B`) üretildi (`VERIFY_PLATFORM_UI_SMOKE_OK=1`). *Sınırlılık:* Bu smoke testi yalnızca ikililerin çökmeden render edildiğini doğrular; dokunmatik etkileşimi test etmez. `--full` regresyonu olmadığı `VERIFY_PLATFORM_FULL_OK=1` (`44/44` core testi) ile doğrulandı.
+  - **Mainline Exynos 8890 (`2fbfd53`):** `docs/EXYNOS8890_MAINLINE_DTS_ROADMAP.md` güncellendi; upstream Linux `7.4-rc7` (`93204efc930bd7e1d6c4ac323e77b7d1bd856023`, `IS_SHALLOW=true`) içinde `samsung,exynos8890-pinctrl` (`pinctrl-samsung.c:1500`) ve 11 pin bankasının (`pinctrl-exynos-arm64.c:1620-1745`) zaten mevcut olduğu doğrulandı; `exynos8890` DTS ve `clk-exynos8890` CMU sürücüsü hâlâ eksiktir (`OPEN`).
+  - **BCM4359 Kontrollü Probe Planı (`a713f4d`):** `docs/BCM4359_CONTROLLED_PROBE_PLAN.md` eklendi (`WAITING_FOR_APPROVAL` — fiziksel S7 üzerinde **henüz çalıştırılmadı**). `safe_close_tty()`'nin yalnızca host UART `termios`'u geri yüklediği, kontrolcü baudrate'ini sıfırlamadığı açıkça belgelendi.
 
 ---
 
